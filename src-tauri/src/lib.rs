@@ -15,6 +15,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::window::Color;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl,
     WebviewWindowBuilder,
@@ -194,7 +195,7 @@ fn open_settings_internal(app: &AppHandle) {
         return;
     }
 
-    let _ = WebviewWindowBuilder::new(
+    match WebviewWindowBuilder::new(
         app,
         SETTINGS_WINDOW,
         WebviewUrl::App("src/windows/settings/index.html".into()),
@@ -203,9 +204,28 @@ fn open_settings_internal(app: &AppHandle) {
     .inner_size(820.0, 580.0)
     .center()
     .resizable(false)
-    .transparent(true)
+    .transparent(false)
+    .background_color(Color(24, 24, 28, 255))
     .decorations(false)
-    .build();
+    .focused(true)
+    .on_page_load(|_win, payload| {
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "[Orion] settings page {:?}: {}",
+            payload.event(),
+            payload.url()
+        );
+        #[cfg(not(debug_assertions))]
+        let _ = payload;
+    })
+    .build()
+    {
+        Ok(win) => {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        Err(err) => eprintln!("[Orion] Gagal membuka jendela Settings: {err}"),
+    }
 }
 
 fn open_onboarding_internal(app: &AppHandle) {
@@ -215,7 +235,7 @@ fn open_onboarding_internal(app: &AppHandle) {
         return;
     }
 
-    let _ = WebviewWindowBuilder::new(
+    match WebviewWindowBuilder::new(
         app,
         ONBOARDING_WINDOW,
         WebviewUrl::App("src/windows/onboarding/index.html".into()),
@@ -224,9 +244,28 @@ fn open_onboarding_internal(app: &AppHandle) {
     .inner_size(640.0, 520.0)
     .center()
     .resizable(false)
-    .transparent(true)
+    .transparent(false)
+    .background_color(Color(24, 24, 28, 255))
     .decorations(false)
-    .build();
+    .focused(true)
+    .on_page_load(|_win, payload| {
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "[Orion] onboarding page {:?}: {}",
+            payload.event(),
+            payload.url()
+        );
+        #[cfg(not(debug_assertions))]
+        let _ = payload;
+    })
+    .build()
+    {
+        Ok(win) => {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+        Err(err) => eprintln!("[Orion] Gagal membuka jendela Onboarding: {err}"),
+    }
 }
 
 fn register_shortcut_safe(
@@ -541,15 +580,17 @@ async fn close_hello_window(app: AppHandle, state: State<'_, AppState>) -> Resul
 }
 
 #[tauri::command]
-fn open_onboarding_window(app: AppHandle) {
+async fn open_onboarding_window(app: AppHandle) -> Result<(), String> {
     open_onboarding_internal(&app);
+    Ok(())
 }
 
 #[tauri::command]
-fn close_onboarding_window(app: AppHandle) {
+async fn close_onboarding_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(ONBOARDING_WINDOW) {
         let _ = win.destroy();
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -587,15 +628,17 @@ fn set_pill_height(app: AppHandle, height: f64) {
 }
 
 #[tauri::command]
-fn open_settings_window(app: AppHandle) {
+async fn open_settings_window(app: AppHandle) -> Result<(), String> {
     open_settings_internal(&app);
+    Ok(())
 }
 
 #[tauri::command]
-fn close_settings_window(app: AppHandle) {
+async fn close_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(SETTINGS_WINDOW) {
         let _ = win.destroy();
     }
+    Ok(())
 }
 
 // --- Voice Push-to-Talk & 4-Language STT Commands ---
@@ -1278,7 +1321,12 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             let id = event.id().as_ref();
             match id {
                 "open_pill" => toggle_pill_internal(app),
-                "settings" => open_settings_internal(app),
+                "settings" => {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        open_settings_internal(&app);
+                    });
+                }
                 "quit" => {
                     app.state::<AppState>().audio.hard_mute();
                     app.exit(0);
@@ -1442,6 +1490,64 @@ pub fn run() {
             spawn_timer_watcher(app.handle().clone(), app_state.clone());
             spawn_screen_watcher(app.handle().clone(), app_state.clone());
             spawn_proactive_and_recovery_loop(app.handle().clone(), app_state);
+
+            #[cfg(debug_assertions)]
+            if let Ok(raw) = std::env::var("ORION_SELFTEST_CYCLES") {
+                if let Ok(cycles) = raw.parse::<u32>() {
+                    let app_st = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let total = cycles.clamp(1, 20);
+                        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                        for i in 1..=total {
+                            // 1) Open & verify Settings window
+                            open_settings_internal(&app_st);
+                            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                            let s_ok = app_st
+                                .get_webview_window(SETTINGS_WINDOW)
+                                .map(|w| w.is_visible().unwrap_or(false))
+                                .unwrap_or(false);
+                            let s_url = app_st
+                                .get_webview_window(SETTINGS_WINDOW)
+                                .and_then(|w| w.url().ok())
+                                .map(|u| u.to_string())
+                                .unwrap_or_default();
+                            if let Some(w) = app_st.get_webview_window(SETTINGS_WINDOW) {
+                                let _ = w.destroy();
+                            }
+
+                            // 2) Open & verify Onboarding window
+                            open_onboarding_internal(&app_st);
+                            tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                            let o_ok = app_st
+                                .get_webview_window(ONBOARDING_WINDOW)
+                                .map(|w| w.is_visible().unwrap_or(false))
+                                .unwrap_or(false);
+                            if let Some(w) = app_st.get_webview_window(ONBOARDING_WINDOW) {
+                                let _ = w.destroy();
+                            }
+
+                            // 3) Toggle Pill show/hide
+                            toggle_pill_internal(&app_st);
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            let p_ok = app_st
+                                .get_webview_window(PILL_WINDOW)
+                                .map(|w| w.is_visible().unwrap_or(false))
+                                .unwrap_or(false);
+                            if let Some(w) = app_st.get_webview_window(PILL_WINDOW) {
+                                let _ = w.hide();
+                            }
+
+                            eprintln!(
+                                "[SELFTEST] cycle={i}/{total} settings_ok={s_ok} onboarding_ok={o_ok} pill_ok={p_ok} settings_url={s_url}"
+                            );
+                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        }
+                        // Leave Settings open briefly on final cycle? No, exit cleanly after report.
+                        eprintln!("[SELFTEST] DONE {total}/{total}");
+                        app_st.exit(0);
+                    });
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

@@ -135,8 +135,13 @@ export function OnboardingApp() {
 
   return (
     <div
-      className="orion-glass h-screen w-screen flex flex-col overflow-hidden select-none"
-      style={{ borderRadius: "18px", background: "rgba(24, 24, 28, 0.94)" }}
+      className="h-screen w-screen flex flex-col overflow-hidden select-none"
+      style={{
+        background: "linear-gradient(160deg, #1d1e24 0%, #16171b 100%)",
+        color: "#f5f5f7",
+        border: "1px solid rgba(255, 255, 255, 0.1)",
+        boxSizing: "border-box",
+      }}
     >
       <div
         data-tauri-drag-region
