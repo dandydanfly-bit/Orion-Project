@@ -55,6 +55,21 @@
         "resizable": false,
         "shadow": false,
         "visible": false
+      },
+      {
+        "label": "ai-cursor",
+        "title": "Orion Cursor",
+        "url": "src/windows/ai-cursor/index.html",
+        "width": 1280,
+        "height": 720,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "visible": false
       }
     ],
     "security": {

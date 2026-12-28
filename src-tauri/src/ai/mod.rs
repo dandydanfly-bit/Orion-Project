@@ -174,6 +174,15 @@ pub(crate) fn drain_sse_data_lines(buffer: &mut Vec<u8>) -> Vec<String> {
     events
 }
 
+/// Flushes any trailing `data: ...` line when an SSE stream closes without a final `\n`.
+pub(crate) fn flush_sse_buffer(buffer: &mut Vec<u8>) -> Option<String> {
+    if buffer.is_empty() {
+        return None;
+    }
+    buffer.push(b'\n');
+    drain_sse_data_lines(buffer).into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::drain_sse_data_lines;

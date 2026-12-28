@@ -3,8 +3,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    build_http_client, drain_sse_data_lines, AiError, AiProvider, Attachment, ChatRequest,
-    ChatRole, ChunkCallback,
+    build_http_client, drain_sse_data_lines, flush_sse_buffer, AiError, AiProvider, Attachment,
+    ChatRequest, ChatRole, ChunkCallback,
 };
 
 /// Unified adapter for OpenAI, Groq, OpenRouter, DeepSeek, Together, LM Studio, and Ollama (`/v1`).
@@ -173,6 +173,25 @@ impl AiProvider for OpenAiCompatProvider {
                     if !delta.is_empty() {
                         full_text.push_str(delta);
                         on_chunk(delta.to_string());
+                    }
+                }
+            }
+        }
+
+        if let Some(data) = flush_sse_buffer(&mut buffer) {
+            if data != "[DONE]" {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
+                    if let Some(delta) = parsed
+                        .get("choices")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("delta"))
+                        .and_then(|d| d.get("content"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !delta.is_empty() {
+                            full_text.push_str(delta);
+                            on_chunk(delta.to_string());
+                        }
                     }
                 }
             }

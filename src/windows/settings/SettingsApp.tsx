@@ -1,147 +1,702 @@
 import { useEffect, useState } from "react";
-import { orionIpc, type ProviderConfig } from "../../lib/ipc";
+import {
+  orionIpc,
+  type DotPosition,
+  type OrionPreferences,
+  type ProviderConfig,
+  type ThemeMode,
+  type VoiceMode,
+} from "../../lib/ipc";
+
+type TabId = "general" | "providers" | "screen_voice" | "privacy";
+
+const CURSOR_COLORS = [
+  { name: "Orion Blue", value: "#0A84FF" },
+  { name: "Nebula Purple", value: "#9F7AEA" },
+  { name: "Amber Glow", value: "#FFD60A" },
+  { name: "Emerald", value: "#30D158" },
+  { name: "Coral", value: "#FF6482" },
+];
+
+const SHORTCUT_OPTIONS = [
+  { label: "Alt + Space (Default)", value: "Alt+Space" },
+  { label: "Ctrl + Space", value: "CommandOrControl+Space" },
+  { label: "Alt + Shift + Space", value: "Alt+Shift+Space" },
+];
+
+const VOICE_LANGS = [
+  { code: "id", label: "Indonesia (ID)" },
+  { code: "en", label: "English (EN)" },
+  { code: "zh", label: "Mandarin (ZH)" },
+  { code: "tl", label: "Tagalog (TL)" },
+];
+
+function Toggle({
+  checked,
+  onChange,
+  label,
+  hint,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  hint?: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4 py-2">
+      <div>
+        <div className="text-[13px] font-medium">{label}</div>
+        {hint && (
+          <div className="text-[11px] text-[var(--orion-text-secondary)] mt-0.5">{hint}</div>
+        )}
+      </div>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+        className={`w-10 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+          checked ? "bg-[#0a84ff]" : "bg-white/20"
+        }`}
+      >
+        <span
+          className={`block w-5 h-5 rounded-full bg-white shadow transition-transform ${
+            checked ? "translate-x-4" : "translate-x-0"
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
 
 export function SettingsApp() {
+  const [tab, setTab] = useState<TabId>("general");
+  const [prefs, setPrefs] = useState<OrionPreferences | null>(null);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
-  const [selectedId, setSelectedId] = useState<string>("gemini");
+  const [selectedId, setSelectedId] = useState("gemini");
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [editModel, setEditModel] = useState("");
+  const [editFastModel, setEditFastModel] = useState("");
+  const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [notice, setNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
 
-  async function refresh() {
-    const list = await orionIpc.listProviderConfigs();
+  async function refreshAll() {
+    const [p, list] = await Promise.all([
+      orionIpc.getPreferences(),
+      orionIpc.listProviderConfigs(),
+    ]);
+    setPrefs(p);
     setProviders(list);
+    const active = list.find((item) => item.id === selectedId) ?? list[0];
+    if (active) {
+      setSelectedId(active.id);
+      setEditModel(active.model);
+      setEditFastModel(active.fast_model ?? "");
+      setEditBaseUrl(active.base_url);
+    }
   }
 
   useEffect(() => {
-    void refresh().catch(() => {});
+    void refreshAll().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const current = providers.find((p) => p.id === selectedId);
+  const currentProvider = providers.find((p) => p.id === selectedId);
+
+  function selectProvider(p: ProviderConfig) {
+    setSelectedId(p.id);
+    setEditModel(p.model);
+    setEditFastModel(p.fast_model ?? "");
+    setEditBaseUrl(p.base_url);
+    setApiKeyInput("");
+    setNotice(null);
+  }
+
+  async function savePrefs(patch: Partial<OrionPreferences>) {
+    if (!prefs) return;
+    const next = { ...prefs, ...patch };
+    try {
+      const saved = await orionIpc.updatePreferences(next);
+      setPrefs(saved);
+      setNotice({ kind: "ok", text: "Pengaturan disimpan." });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
+  }
+
+  async function handleSaveProviderMeta() {
+    if (!currentProvider) return;
+    try {
+      const list = await orionIpc.saveProviderConfig({
+        id: currentProvider.id,
+        label: currentProvider.label,
+        kind: currentProvider.kind,
+        base_url: editBaseUrl.trim() || currentProvider.base_url,
+        model: editModel.trim() || currentProvider.model,
+        fast_model: editFastModel.trim() || null,
+      });
+      setProviders(list);
+      setNotice({ kind: "ok", text: `Konfigurasi ${currentProvider.label} diperbarui.` });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
+  }
 
   async function handleSaveKey() {
     if (!apiKeyInput.trim()) return;
-    setStatusMsg("Menyimpan ke OS Keychain...");
+    setNotice({ kind: "info", text: "Menyimpan ke Windows Credential Manager…" });
     try {
       const masked = await orionIpc.saveApiKey(selectedId, apiKeyInput.trim());
       setApiKeyInput("");
-      await refresh();
-      setStatusMsg(`API Key tersimpan aman (${masked}).`);
+      await refreshAll();
+      setNotice({ kind: "ok", text: `API Key tersimpan aman (${masked}).` });
     } catch (err) {
-      setStatusMsg(`Gagal: ${String(err)}`);
+      setNotice({ kind: "err", text: String(err) });
+    }
+  }
+
+  async function handleDeleteKey() {
+    try {
+      await orionIpc.deleteApiKey(selectedId);
+      await refreshAll();
+      setNotice({ kind: "ok", text: "API Key dihapus dari OS Keychain." });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
     }
   }
 
   async function handleTest() {
-    setStatusMsg("Menguji koneksi...");
+    setNotice({ kind: "info", text: "Menguji koneksi provider…" });
     try {
       const msg = await orionIpc.testProviderConnection(selectedId);
-      setStatusMsg(`✓ ${msg}`);
+      setNotice({ kind: "ok", text: `✓ ${msg}` });
     } catch (err) {
-      setStatusMsg(`✗ ${String(err)}`);
+      setNotice({ kind: "err", text: `✗ ${String(err)}` });
     }
   }
 
+  async function handleSetActiveProvider() {
+    try {
+      await orionIpc.setActiveProvider(selectedId);
+      if (prefs) setPrefs({ ...prefs, active_provider_id: selectedId });
+      setNotice({ kind: "ok", text: `${currentProvider?.label ?? selectedId} dijadikan provider aktif.` });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
+  }
+
+  function toggleVoiceLang(code: string) {
+    if (!prefs) return;
+    const has = prefs.voice_languages.includes(code);
+    const next = has
+      ? prefs.voice_languages.filter((c) => c !== code)
+      : [...prefs.voice_languages, code];
+    if (next.length === 0) return;
+    void savePrefs({ voice_languages: next });
+  }
+
+  const navItems: { id: TabId; label: string }[] = [
+    { id: "general", label: "General" },
+    { id: "providers", label: "AI Providers (BYOK)" },
+    { id: "screen_voice", label: "Screen & Voice" },
+    { id: "privacy", label: "Privacy & Snooze" },
+  ];
+
   return (
-    <div className="orion-glass h-screen w-screen flex text-sm select-none">
-      <aside className="w-[180px] border-r border-white/10 p-3 flex flex-col gap-1">
-        <div className="text-xs uppercase tracking-wider text-[var(--orion-text-secondary)] px-2 py-1.5">
+    <div
+      className="orion-glass h-screen w-screen flex flex-col overflow-hidden select-none"
+      style={{ borderRadius: "16px" }}
+    >
+      {/* Sleek macOS-style draggable titlebar */}
+      <div
+        data-tauri-drag-region
+        className="h-10 shrink-0 px-3.5 flex items-center justify-between border-b border-white/10"
+      >
+        <div data-tauri-drag-region className="flex items-center gap-2 text-xs font-medium text-white/85">
+          <span className="w-2.5 h-2.5 rounded-full bg-gradient-to-br from-[#64b5ff] to-[#b388ff]" />
           Orion Settings
         </div>
-        <div className="px-2 py-1.5 rounded-lg bg-white/10 font-medium">
-          AI Providers (BYOK)
-        </div>
-        <div className="px-2 py-1.5 rounded-lg text-[var(--orion-text-secondary)]">
-          General (Tahap 2)
-        </div>
-        <div className="px-2 py-1.5 rounded-lg text-[var(--orion-text-secondary)]">
-          Screen &amp; Voice (Tahap 2+)
-        </div>
-        <div className="px-2 py-1.5 rounded-lg text-[var(--orion-text-secondary)]">
-          Privacy &amp; Snooze (Tahap 2)
-        </div>
-      </aside>
+        <button
+          type="button"
+          onClick={() => void orionIpc.closeSettingsWindow()}
+          className="w-6 h-6 rounded-full flex items-center justify-center text-white/60 hover:text-white hover:bg-white/15 transition-colors text-sm leading-none"
+          title="Tutup & bebaskan RAM"
+          aria-label="Close settings"
+        >
+          ×
+        </button>
+      </div>
 
-      <main className="flex-1 p-5 overflow-y-auto flex flex-col gap-4">
-        <header>
-          <h1 className="text-base font-semibold m-0">AI Providers (BYOK)</h1>
-          <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
-            API Key disimpan aman di Windows Credential Manager — tidak pernah disimpan plaintext.
-          </p>
-        </header>
-
-        <div className="flex flex-wrap gap-2">
-          {providers.map((p) => (
+      <div className="flex-1 flex overflow-hidden">
+        <aside className="w-[184px] shrink-0 border-r border-white/10 p-3 flex flex-col gap-1">
+          {navItems.map((item) => (
             <button
-              key={p.id}
+              key={item.id}
               type="button"
               onClick={() => {
-                setSelectedId(p.id);
-                setStatusMsg(null);
+                setTab(item.id);
+                setNotice(null);
               }}
-              className={`px-3 py-1.5 rounded-lg border text-xs transition-colors ${
-                selectedId === p.id
-                  ? "border-[#0a84ff] bg-[#0a84ff]/20 text-white"
-                  : "border-white/15 bg-white/5 text-[var(--orion-text-secondary)]"
+              className={`text-left px-3 py-2 rounded-lg text-[12.5px] transition-colors ${
+                tab === item.id
+                  ? "bg-[#0a84ff]/25 text-white font-medium"
+                  : "text-[var(--orion-text-secondary)] hover:bg-white/8 hover:text-white"
               }`}
             >
-              {p.label}
+              {item.label}
             </button>
           ))}
-        </div>
+        </aside>
 
-        {current && (
-          <section className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/5 p-4">
-            <div className="text-xs text-[var(--orion-text-secondary)]">
-              Endpoint: <code className="text-white/90">{current.base_url}</code> · Model:{" "}
-              <code className="text-white/90">{current.model}</code>
+        <main className="flex-1 p-5 overflow-y-auto flex flex-col gap-4">
+          {notice && (
+            <div
+              className={`text-xs px-3 py-2 rounded-lg border ${
+                notice.kind === "ok"
+                  ? "bg-[#30d158]/15 border-[#30d158]/35 text-[#78e896]"
+                  : notice.kind === "err"
+                    ? "bg-[#ff453a]/15 border-[#ff453a]/35 text-[#ff8a84]"
+                    : "bg-white/8 border-white/15 text-white/80"
+              }`}
+            >
+              {notice.text}
             </div>
+          )}
 
-            {current.requires_api_key && (
-              <div className="flex flex-col gap-1.5">
-                <label className="text-xs text-[var(--orion-text-secondary)]">
-                  API Key{" "}
-                  {current.masked_api_key ? `(Tersimpan: ${current.masked_api_key})` : "(Belum diisi)"}
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    type="password"
-                    value={apiKeyInput}
-                    onChange={(e) => setApiKeyInput(e.target.value)}
-                    placeholder="Masukkan API Key baru..."
-                    className="flex-1 px-3 py-1.5 rounded-lg bg-black/30 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
-                  />
+          {tab === "general" && prefs && (
+            <div className="flex flex-col gap-4">
+              <header>
+                <h2 className="text-[15px] font-semibold m-0">General</h2>
+                <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
+                  Perilaku startup, tampilan ala macOS, shortcut, dan kursor AI Orion.
+                </p>
+              </header>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-2 divide-y divide-white/8">
+                <Toggle
+                  label="Auto-Start saat Login"
+                  hint="Jalankan Orion diam-diam di System Tray saat laptop dinyalakan."
+                  checked={prefs.auto_start}
+                  onChange={(v) => void savePrefs({ auto_start: v })}
+                />
+                <Toggle
+                  label='Animasi Welcome "hello"'
+                  hint="Tampilkan sambutan ala macOS 2,8 detik saat startup lalu destroy dari RAM."
+                  checked={prefs.show_hello_on_startup}
+                  onChange={(v) => void savePrefs({ show_hello_on_startup: v })}
+                />
+                <Toggle
+                  label="AI Companion Cursor (2 Kursor di Layar)"
+                  hint="Kursor multiplayer click-through bernama Orion berdampingan dengan mouse aslimu."
+                  checked={prefs.ai_cursor_enabled}
+                  onChange={(v) => void savePrefs({ ai_cursor_enabled: v })}
+                />
+              </section>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium">Warna Kursor Orion</div>
+                    <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                      Pilih warna aksen kursor AI &amp; name tag Orion.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {CURSOR_COLORS.map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        onClick={() => void savePrefs({ cursor_color: c.value })}
+                        title={c.name}
+                        className={`w-5 h-5 rounded-full transition-transform ${
+                          prefs.cursor_color.toLowerCase() === c.value.toLowerCase()
+                            ? "ring-2 ring-white scale-110"
+                            : "opacity-75 hover:opacity-100"
+                        }`}
+                        style={{ background: c.value }}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <div>
                   <button
                     type="button"
-                    onClick={() => void handleSaveKey()}
-                    className="px-3 py-1.5 rounded-lg bg-[#0a84ff] text-white text-xs font-medium"
+                    onClick={() => void orionIpc.demoAiCursor()}
+                    className="px-3 py-1.5 rounded-lg bg-[#0a84ff]/25 border border-[#0a84ff]/45 text-white text-xs font-medium hover:bg-[#0a84ff]/35 transition-colors"
                   >
-                    Simpan
+                    Tes Gerak AI Cursor di Layar
                   </button>
                 </div>
-              </div>
-            )}
+              </section>
 
-            <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => void orionIpc.setActiveProvider(current.id)}
-                className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs"
-              >
-                Jadikan Provider Aktif
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleTest()}
-                className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs"
-              >
-                Test Connection
-              </button>
+              <section className="rounded-xl border border-white/10 bg-white/5 p-4 grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[var(--orion-text-secondary)]">Global Shortcut Pill</span>
+                  <select
+                    value={prefs.shortcut}
+                    onChange={(e) => void savePrefs({ shortcut: e.target.value })}
+                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  >
+                    {SHORTCUT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value} className="bg-[#1c1c1e]">
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[var(--orion-text-secondary)]">Posisi Status Dot</span>
+                  <select
+                    value={prefs.dot_position}
+                    onChange={(e) =>
+                      void savePrefs({ dot_position: e.target.value as DotPosition })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  >
+                    <option value="top_center" className="bg-[#1c1c1e]">
+                      Atas Tengah
+                    </option>
+                    <option value="top_left" className="bg-[#1c1c1e]">
+                      Pojok Kiri Atas
+                    </option>
+                    <option value="top_right" className="bg-[#1c1c1e]">
+                      Pojok Kanan Atas
+                    </option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-xs">
+                  <span className="text-[var(--orion-text-secondary)]">Tema</span>
+                  <select
+                    value={prefs.theme}
+                    onChange={(e) => void savePrefs({ theme: e.target.value as ThemeMode })}
+                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  >
+                    <option value="auto" className="bg-[#1c1c1e]">
+                      Auto (Ikuti OS)
+                    </option>
+                    <option value="dark" className="bg-[#1c1c1e]">
+                      Dark
+                    </option>
+                    <option value="light" className="bg-[#1c1c1e]">
+                      Light
+                    </option>
+                  </select>
+                </label>
+              </section>
             </div>
+          )}
 
-            {statusMsg && <p className="text-xs text-white/80 m-0">{statusMsg}</p>}
-          </section>
-        )}
-      </main>
+          {tab === "providers" && (
+            <div className="flex flex-col gap-4">
+              <header>
+                <h2 className="text-[15px] font-semibold m-0">AI Providers (BYOK)</h2>
+                <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
+                  API Key disimpan aman di Windows Credential Manager — tidak pernah ditulis sebagai teks biasa.
+                </p>
+              </header>
+
+              <div className="flex flex-wrap gap-2">
+                {providers.map((p) => {
+                  const isActive = prefs?.active_provider_id === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => selectProvider(p)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs transition-colors flex items-center gap-1.5 ${
+                        selectedId === p.id
+                          ? "border-[#0a84ff] bg-[#0a84ff]/20 text-white"
+                          : "border-white/15 bg-white/5 text-[var(--orion-text-secondary)]"
+                      }`}
+                    >
+                      <span>{p.label}</span>
+                      {isActive && <span className="w-1.5 h-1.5 rounded-full bg-[#30d158]" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {currentProvider && (
+                <section className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/5 p-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--orion-text-secondary)]">Model Utama</span>
+                      <input
+                        value={editModel}
+                        onChange={(e) => setEditModel(e.target.value)}
+                        className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--orion-text-secondary)]">
+                        Fast Watcher Model (Opsional)
+                      </span>
+                      <input
+                        value={editFastModel}
+                        onChange={(e) => setEditFastModel(e.target.value)}
+                        placeholder="Otomatis ikut model utama"
+                        className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      />
+                    </label>
+                  </div>
+
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="text-[var(--orion-text-secondary)]">Base URL Endpoint</span>
+                    <input
+                      value={editBaseUrl}
+                      onChange={(e) => setEditBaseUrl(e.target.value)}
+                      className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    />
+                  </label>
+
+                  {currentProvider.requires_api_key && (
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs text-[var(--orion-text-secondary)]">
+                        API Key{" "}
+                        {currentProvider.masked_api_key
+                          ? `(Tersimpan: ${currentProvider.masked_api_key})`
+                          : "(Belum diisi)"}
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="password"
+                          value={apiKeyInput}
+                          onChange={(e) => setApiKeyInput(e.target.value)}
+                          placeholder="Masukkan API Key baru…"
+                          className="flex-1 px-3 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveKey()}
+                          className="px-3 py-1.5 rounded-lg bg-[#0a84ff] text-white text-xs font-medium"
+                        >
+                          Simpan Key
+                        </button>
+                        {currentProvider.has_api_key && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteKey()}
+                            className="px-2.5 py-1.5 rounded-lg border border-[#ff453a]/40 text-[#ff8a84] text-xs"
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveProviderMeta()}
+                      className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs hover:bg-white/15"
+                    >
+                      Simpan Model/URL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleSetActiveProvider()}
+                      className="px-3 py-1.5 rounded-lg border border-[#30d158]/40 bg-[#30d158]/15 text-[#78e896] text-xs"
+                    >
+                      {prefs?.active_provider_id === currentProvider.id
+                        ? "Provider Aktif ✓"
+                        : "Jadikan Aktif"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTest()}
+                      className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs hover:bg-white/15"
+                    >
+                      Test Connection
+                    </button>
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
+
+          {tab === "screen_voice" && prefs && (
+            <div className="flex flex-col gap-4">
+              <header>
+                <h2 className="text-[15px] font-semibold m-0">Screen &amp; Voice</h2>
+                <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
+                  Pengaturan Smart Debounce layar dan dukungan suara 4 bahasa (ID, EN, ZH, TL).
+                </p>
+              </header>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-2 divide-y divide-white/8">
+                <Toggle
+                  label="Smart Screen Awareness"
+                  hint="Pantau layar lokal di RAM dengan pixel diff & debounce (pipeline xcap di Tahap 4)."
+                  checked={prefs.screen_awareness_enabled}
+                  onChange={(v) => void savePrefs({ screen_awareness_enabled: v })}
+                />
+                <Toggle
+                  label="Voice Listening"
+                  hint="Aktifkan kontrol suara multibahasa (modul cpal + STT di Tahap 5)."
+                  checked={prefs.voice_listening_enabled}
+                  onChange={(v) => void savePrefs({ voice_listening_enabled: v })}
+                />
+              </section>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium">Interval Smart Debounce</span>
+                  <span className="text-[#64b5ff] font-mono">{prefs.debounce_ms} ms</span>
+                </div>
+                <input
+                  type="range"
+                  min={500}
+                  max={3000}
+                  step={100}
+                  value={prefs.debounce_ms}
+                  onChange={(e) => void savePrefs({ debounce_ms: Number(e.target.value) })}
+                  className="w-full accent-[#0a84ff]"
+                />
+                <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                  Makin besar jeda, makin hemat token API saat kamu sedang mengetik atau menggulir layar.
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col gap-3">
+                <div className="text-[13px] font-medium">Mode Mikrofon</div>
+                <div className="flex gap-2">
+                  {(
+                    [
+                      { id: "push_to_talk", label: "Push-to-Talk" },
+                      { id: "wake_word", label: 'Always-On ("Hey Orion")' },
+                    ] as { id: VoiceMode; label: string }[]
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => void savePrefs({ voice_mode: m.id })}
+                      className={`px-3 py-1.5 rounded-lg border text-xs ${
+                        prefs.voice_mode === m.id
+                          ? "border-[#0a84ff] bg-[#0a84ff]/20 text-white"
+                          : "border-white/15 bg-white/5 text-[var(--orion-text-secondary)]"
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="text-[13px] font-medium pt-2">Bahasa Suara Prioritas</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {VOICE_LANGS.map((lang) => {
+                    const active = prefs.voice_languages.includes(lang.code);
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={() => toggleVoiceLang(lang.code)}
+                        className={`px-3 py-1.5 rounded-lg border text-xs text-left ${
+                          active
+                            ? "border-[#0a84ff] bg-[#0a84ff]/20 text-white"
+                            : "border-white/15 bg-white/5 text-[var(--orion-text-secondary)]"
+                        }`}
+                      >
+                        {active ? "✓ " : ""}
+                        {lang.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {tab === "privacy" && prefs && (
+            <div className="flex flex-col gap-4">
+              <header>
+                <h2 className="text-[15px] font-semibold m-0">Privacy &amp; Snooze</h2>
+                <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
+                  Kontrol perlindungan data sensitif lokal dan jeda proaktif Orion.
+                </p>
+              </header>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-2">
+                <Toggle
+                  label="Auto-Privacy Protect"
+                  hint="Otomatis jeda capture pada Password Manager, Incognito, Banking/OTP, dan aplikasi chat."
+                  checked={prefs.auto_privacy_protect}
+                  onChange={(v) => void savePrefs({ auto_privacy_protect: v })}
+                />
+                <div className="pb-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void orionIpc.allowScreenTemporarily(5);
+                      setNotice({ kind: "ok", text: "Layar diizinkan sementara selama 5 menit." });
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs hover:bg-white/15"
+                  >
+                    Izinkan layar ini sementara (5 menit)
+                  </button>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col gap-3">
+                <div className="text-[13px] font-medium">Snooze / Jangan Ganggu</div>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { label: "5m", mins: 5 },
+                    { label: "15m", mins: 15 },
+                    { label: "30m", mins: 30 },
+                    { label: "1 jam", mins: 60 },
+                    { label: "2 jam", mins: 120 },
+                  ].map((s) => (
+                    <button
+                      key={s.mins}
+                      type="button"
+                      onClick={() => {
+                        void orionIpc.setSnooze(s.mins);
+                        setNotice({ kind: "info", text: `Orion di-snooze selama ${s.label}.` });
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-[#0a84ff]/20 text-xs"
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void orionIpc.clearSnooze();
+                      setNotice({ kind: "ok", text: "Snooze dimatikan — Orion aktif kembali." });
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-[#30d158]/40 bg-[#30d158]/15 text-[#78e896] text-xs"
+                  >
+                    Off / Lanjutkan
+                  </button>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col gap-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium">Proactive Cooldown (Anti-Clippy)</span>
+                  <span className="text-[#64b5ff] font-mono">
+                    {prefs.proactive_cooldown_mins} menit
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={60}
+                  step={5}
+                  value={prefs.proactive_cooldown_mins}
+                  onChange={(e) =>
+                    void savePrefs({ proactive_cooldown_mins: Number(e.target.value) })
+                  }
+                  className="w-full accent-[#0a84ff]"
+                />
+              </section>
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

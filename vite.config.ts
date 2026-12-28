@@ -33,6 +33,7 @@ export default defineConfig({
         "status-dot": resolve(__dirname, "src/windows/status-dot/index.html"),
         pill: resolve(__dirname, "src/windows/pill/index.html"),
         settings: resolve(__dirname, "src/windows/settings/index.html"),
+        "ai-cursor": resolve(__dirname, "src/windows/ai-cursor/index.html"),
       },
     },
   },

@@ -2,38 +2,164 @@ import { onStatusChanged, orionIpc, type OrionStatus } from "../../lib/ipc";
 
 const dotBtn = document.getElementById("dot-btn") as HTMLButtonElement | null;
 const dotCore = document.getElementById("dot-core") as HTMLSpanElement | null;
+const menu = document.getElementById("menu") as HTMLDivElement | null;
+const menuDot = document.getElementById("menu-dot") as HTMLSpanElement | null;
+const menuStatus = document.getElementById("menu-status") as HTMLSpanElement | null;
+const pillCursor = document.getElementById("pill-cursor") as HTMLSpanElement | null;
+const pillPrivacy = document.getElementById("pill-privacy") as HTMLSpanElement | null;
+const btnClearSnooze = document.getElementById("btn-clear-snooze") as HTMLButtonElement | null;
+
+let expanded = false;
+let hasBeenFocusedSinceExpand = false;
 
 const LABELS: Record<OrionStatus, string> = {
-  standby: "Orion — Standby",
-  capturing: "Orion — Capturing screen",
-  listening: "Orion — Listening",
-  thinking: "Orion — Thinking",
-  offline: "Orion — Offline / API Error",
-  snooze: "Orion — Snoozed",
-  privacy_paused: "Orion — Auto-Privacy Paused",
+  standby: "Standby — Siap membantu",
+  capturing: "Memproses layar",
+  listening: "Mendengarkan suara",
+  thinking: "Berpikir…",
+  offline: "Offline / API Error",
+  snooze: "Snoozed",
+  privacy_paused: "Auto-Privacy Pause",
 };
 
-function applyStatus(status: OrionStatus, error?: string | null) {
-  if (!dotCore || !dotBtn) return;
-  dotCore.className = `dot-core ${status}`;
-  dotBtn.title = error ? `${LABELS[status]}: ${error}` : LABELS[status];
+function setChip(el: HTMLSpanElement | null, on: boolean) {
+  if (!el) return;
+  el.textContent = on ? "ON" : "OFF";
+  el.className = `state-chip ${on ? "on" : "off"}`;
+}
+
+function applyStatus(
+  status: OrionStatus,
+  opts?: {
+    error?: string | null;
+    cursorOn?: boolean;
+    privacyOn?: boolean;
+    snoozeUntil?: number | null;
+  },
+) {
+  if (dotCore) dotCore.className = `dot-core ${status}`;
+  if (menuDot) menuDot.className = `mini-dot ${status}`;
+  if (menuStatus) {
+    menuStatus.textContent = opts?.error ? `Error: ${opts.error}` : LABELS[status];
+  }
+  if (dotBtn) {
+    dotBtn.title = opts?.error ? `Orion — ${opts.error}` : `Orion — ${LABELS[status]}`;
+  }
+  if (typeof opts?.cursorOn === "boolean") setChip(pillCursor, opts.cursorOn);
+  if (typeof opts?.privacyOn === "boolean") setChip(pillPrivacy, opts.privacyOn);
+  if (btnClearSnooze) {
+    const isSnoozed = status === "snooze" || Boolean(opts?.snoozeUntil);
+    btnClearSnooze.classList.toggle("hidden", !isSnoozed);
+  }
+}
+
+async function setExpanded(next: boolean) {
+  if (expanded === next) return;
+  expanded = next;
+  dotBtn?.setAttribute("aria-expanded", String(next));
+  if (next) {
+    hasBeenFocusedSinceExpand = false;
+    await orionIpc.setStatusDotExpanded(true);
+    menu?.classList.remove("hidden");
+  } else {
+    hasBeenFocusedSinceExpand = false;
+    menu?.classList.add("hidden");
+    await orionIpc.setStatusDotExpanded(false);
+  }
 }
 
 dotBtn?.addEventListener("click", () => {
-  // Full quick menu popover will be expanded in Tahap 2.
+  void setExpanded(!expanded);
+});
+
+document.getElementById("btn-open-pill")?.addEventListener("click", () => {
+  void setExpanded(false);
   void orionIpc.togglePillWindow();
+});
+
+document.getElementById("btn-toggle-cursor")?.addEventListener("click", () => {
+  void orionIpc.toggleAiCursor().then((s) =>
+    applyStatus(s.status, {
+      error: s.last_error,
+      cursorOn: s.ai_cursor_enabled,
+      privacyOn: s.auto_privacy_protect,
+      snoozeUntil: s.snooze_until_unix,
+    }),
+  );
+});
+
+document.getElementById("btn-toggle-privacy")?.addEventListener("click", () => {
+  void orionIpc.toggleAutoPrivacy().then((s) =>
+    applyStatus(s.status, {
+      error: s.last_error,
+      cursorOn: s.ai_cursor_enabled,
+      privacyOn: s.auto_privacy_protect,
+      snoozeUntil: s.snooze_until_unix,
+    }),
+  );
+});
+
+document.getElementById("btn-allow-5m")?.addEventListener("click", () => {
+  void orionIpc.allowScreenTemporarily(5);
+  void setExpanded(false);
+});
+
+document.querySelectorAll<HTMLButtonElement>(".snooze-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const mins = Number(btn.dataset.mins || "15");
+    void orionIpc.setSnooze(mins);
+    void setExpanded(false);
+  });
+});
+
+btnClearSnooze?.addEventListener("click", () => {
+  void orionIpc.clearSnooze();
+  void setExpanded(false);
+});
+
+document.getElementById("btn-settings")?.addEventListener("click", () => {
+  void setExpanded(false);
+  void orionIpc.openSettingsWindow();
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && expanded) {
+    void setExpanded(false);
+  }
+});
+
+window.addEventListener("focus", () => {
+  if (expanded) {
+    hasBeenFocusedSinceExpand = true;
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (expanded && hasBeenFocusedSinceExpand) {
+    void setExpanded(false);
+  }
 });
 
 async function init() {
   try {
-    const state = await orionIpc.getAppState();
-    applyStatus(state.status, state.last_error);
+    const s = await orionIpc.getAppState();
+    applyStatus(s.status, {
+      error: s.last_error,
+      cursorOn: s.ai_cursor_enabled,
+      privacyOn: s.auto_privacy_protect,
+      snoozeUntil: s.snooze_until_unix,
+    });
   } catch {
-    applyStatus("offline", "Backend unavailable");
+    applyStatus("offline", { error: "Backend unavailable" });
   }
 
   await onStatusChanged((event) => {
-    applyStatus(event.status, event.last_error);
+    applyStatus(event.status, {
+      error: event.last_error,
+      cursorOn: event.ai_cursor_enabled,
+      privacyOn: event.auto_privacy_protect,
+      snoozeUntil: event.snooze_until_unix,
+    });
   });
 }
 

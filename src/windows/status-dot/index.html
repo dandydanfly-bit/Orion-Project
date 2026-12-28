@@ -7,15 +7,64 @@
     <link rel="stylesheet" href="./status-dot.css" />
   </head>
   <body>
-    <button
-      id="dot-btn"
-      class="dot-capsule"
-      type="button"
-      title="Orion — Standby"
-      aria-label="Orion status indicator"
-    >
-      <span id="dot-core" class="dot-core standby"></span>
-    </button>
+    <div id="shell" class="dot-shell">
+      <button
+        id="dot-btn"
+        class="dot-capsule"
+        type="button"
+        title="Orion — Standby"
+        aria-label="Orion status indicator"
+        aria-expanded="false"
+      >
+        <span id="dot-core" class="dot-core standby"></span>
+      </button>
+
+      <div id="menu" class="quick-menu hidden" role="menu">
+        <div class="menu-header">
+          <span id="menu-dot" class="mini-dot standby"></span>
+          <span id="menu-status" class="menu-status-text">Standby</span>
+        </div>
+
+        <button id="btn-open-pill" class="menu-btn primary" type="button">
+          Buka Floating Pill
+          <span class="kbd">Alt+Space</span>
+        </button>
+
+        <div class="menu-sep"></div>
+
+        <button id="btn-toggle-cursor" class="menu-btn" type="button">
+          <span>AI Cursor (Orion)</span>
+          <span id="pill-cursor" class="state-chip on">ON</span>
+        </button>
+
+        <button id="btn-toggle-privacy" class="menu-btn" type="button">
+          <span>Auto-Privacy Protect</span>
+          <span id="pill-privacy" class="state-chip on">ON</span>
+        </button>
+
+        <button id="btn-allow-5m" class="menu-btn subtle" type="button">
+          Izinkan layar ini (5 menit)
+        </button>
+
+        <div class="menu-sep"></div>
+
+        <div class="snooze-label">Snooze / Jangan Ganggu</div>
+        <div class="snooze-row">
+          <button class="snooze-btn" data-mins="5" type="button">5m</button>
+          <button class="snooze-btn" data-mins="15" type="button">15m</button>
+          <button class="snooze-btn" data-mins="30" type="button">30m</button>
+          <button class="snooze-btn" data-mins="60" type="button">1j</button>
+          <button class="snooze-btn" data-mins="120" type="button">2j</button>
+        </div>
+        <button id="btn-clear-snooze" class="menu-btn subtle hidden" type="button">
+          Lanjutkan Orion (Off Snooze)
+        </button>
+
+        <div class="menu-sep"></div>
+
+        <button id="btn-settings" class="menu-btn" type="button">Settings…</button>
+      </div>
+    </div>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

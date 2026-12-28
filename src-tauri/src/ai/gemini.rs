@@ -3,8 +3,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    build_http_client, drain_sse_data_lines, AiError, AiProvider, Attachment, ChatRequest,
-    ChatRole, ChunkCallback,
+    build_http_client, drain_sse_data_lines, flush_sse_buffer, AiError, AiProvider, Attachment,
+    ChatRequest, ChatRole, ChunkCallback,
 };
 
 pub struct GeminiProvider {
@@ -169,6 +169,17 @@ impl AiProvider for GeminiProvider {
                 if let Some(delta) = Self::extract_delta(&parsed) {
                     full_text.push_str(&delta);
                     on_chunk(delta);
+                }
+            }
+        }
+
+        if let Some(data) = flush_sse_buffer(&mut buffer) {
+            if data != "[DONE]" {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
+                    if let Some(delta) = Self::extract_delta(&parsed) {
+                        full_text.push_str(&delta);
+                        on_chunk(delta);
+                    }
                 }
             }
         }

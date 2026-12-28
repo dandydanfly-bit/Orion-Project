@@ -10,6 +10,8 @@ export type OrionStatus =
   | "snooze"
   | "privacy_paused";
 
+export type CursorMode = "idle" | "pointing" | "thinking" | "listening" | "hidden";
+
 export type ProviderKind = "gemini" | "openai_compat" | "anthropic" | "ollama";
 
 export type ThemeMode = "auto" | "dark" | "light";
@@ -45,6 +47,8 @@ export interface OrionPreferences {
   proactive_cooldown_mins: number;
   active_provider_id: string;
   fast_provider_id?: string | null;
+  ai_cursor_enabled: boolean;
+  cursor_color: string;
 }
 
 export interface AppStateSnapshot {
@@ -53,11 +57,24 @@ export interface AppStateSnapshot {
   screen_awareness_enabled: boolean;
   voice_listening_enabled: boolean;
   auto_privacy_protect: boolean;
+  ai_cursor_enabled: boolean;
+  cursor_color: string;
   snooze_until_unix?: number | null;
   allow_once_until_unix?: number | null;
   active_provider_id: string;
   has_active_api_key: boolean;
   shortcut: string;
+  theme: ThemeMode;
+}
+
+export interface CursorUpdateEvent {
+  x: number;
+  y: number;
+  mode: CursorMode;
+  label?: string | null;
+  hint?: string | null;
+  color?: string | null;
+  visible: boolean;
 }
 
 export interface Attachment {
@@ -96,12 +113,14 @@ export interface StatusChangedEvent {
   auto_privacy_protect: boolean;
   screen_awareness_enabled: boolean;
   voice_listening_enabled: boolean;
+  ai_cursor_enabled: boolean;
 }
 
 export const ORION_EVENTS = {
   STATUS_CHANGED: "orion://status-changed",
   AI_CHUNK: "orion://ai-chunk",
   PREFERENCES_UPDATED: "orion://preferences-updated",
+  CURSOR_UPDATE: "orion://cursor-update",
 } as const;
 
 export const orionIpc = {
@@ -115,6 +134,13 @@ export const orionIpc = {
   toggleScreenAwareness: () => invoke<AppStateSnapshot>("toggle_screen_awareness"),
   toggleVoiceListening: () => invoke<AppStateSnapshot>("toggle_voice_listening"),
   toggleAutoPrivacy: () => invoke<AppStateSnapshot>("toggle_auto_privacy"),
+  toggleAiCursor: () => invoke<AppStateSnapshot>("toggle_ai_cursor"),
+  getCursorState: () => invoke<CursorUpdateEvent>("get_cursor_state"),
+  moveAiCursor: (x: number, y: number, mode: CursorMode, hint?: string | null) =>
+    invoke<CursorUpdateEvent>("move_ai_cursor", { x, y, mode, hint: hint ?? null }),
+  demoAiCursor: () => invoke<void>("demo_ai_cursor"),
+  setStatusDotExpanded: (expanded: boolean) =>
+    invoke<void>("set_status_dot_expanded", { expanded }),
   allowScreenTemporarily: (minutes: number) =>
     invoke<AppStateSnapshot>("allow_screen_temporarily", { minutes }),
 
@@ -122,6 +148,7 @@ export const orionIpc = {
   togglePillWindow: () => invoke<void>("toggle_pill_window"),
   hidePillWindow: () => invoke<void>("hide_pill_window"),
   openSettingsWindow: () => invoke<void>("open_settings_window"),
+  closeSettingsWindow: () => invoke<void>("close_settings_window"),
 
   listProviderConfigs: () => invoke<ProviderConfig[]>("list_provider_configs"),
   saveProviderConfig: (config: {
@@ -156,4 +183,16 @@ export function onStatusChanged(
 
 export function onAiChunk(handler: (event: AiChunkEvent) => void): Promise<UnlistenFn> {
   return listen<AiChunkEvent>(ORION_EVENTS.AI_CHUNK, (e) => handler(e.payload));
+}
+
+export function onCursorUpdate(
+  handler: (event: CursorUpdateEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<CursorUpdateEvent>(ORION_EVENTS.CURSOR_UPDATE, (e) => handler(e.payload));
+}
+
+export function onPreferencesUpdated(
+  handler: (prefs: OrionPreferences) => void,
+): Promise<UnlistenFn> {
+  return listen<OrionPreferences>(ORION_EVENTS.PREFERENCES_UPDATED, (e) => handler(e.payload));
 }

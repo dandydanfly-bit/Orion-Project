@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Orion AI Cursor</title>
+    <link rel="stylesheet" href="./ai-cursor.css" />
+  </head>
+  <body>
+    <div id="cursor-root" class="cursor-root idle" style="transform: translate3d(160px, 120px, 0)">
+      <span id="ripple" class="cursor-ripple" aria-hidden="true"></span>
+      <svg
+        class="cursor-arrow"
+        width="24"
+        height="24"
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path
+          d="M5 3.2L19.4 12.1L12.7 13.4L9.2 19.8L5 3.2Z"
+          fill="var(--cursor-color)"
+          stroke="rgba(255,255,255,0.92)"
+          stroke-width="1.6"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <div class="cursor-badge-wrap">
+        <span id="cursor-badge" class="cursor-badge">
+          <span class="badge-dot"></span>
+          <span id="cursor-label">Orion</span>
+        </span>
+        <div id="cursor-hint" class="cursor-hint hidden"></div>
+      </div>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

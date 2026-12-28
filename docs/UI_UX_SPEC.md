@@ -81,3 +81,12 @@ Desain **Orion** menganut prinsip **"Tenang, Transparan, dan Tidak Mengganggu"**
   2. **AI Providers (BYOK):** Pilih Provider (Gemini, OpenAI-compatible, Claude, Ollama), input API Key (tersamar), *Test Connection*, opsi *Dual-Model Routing*.
   3. **Screen & Voice:** Interval *debounce*, pilihan 4 bahasa suara (`ID`, `EN`, `ZH`, `TL`), mode Mikrofon (*Push-to-Talk* / *Always-On Wake Word*).
   4. **Privacy & Snooze:** Toggle **Auto-Privacy Protect**, daftar aplikasi sensitif, dan aturan *Proactive Cooldown*.
+
+### 2.6 AI Companion Cursor ("Multiplayer Co-op Cursor")
+- **Bentuk:** Overlay transparan *fullscreen click-through* (`set_ignore_cursor_events(true)`), murni HTML/CSS/SVG tanpa React agar RAM nyaris 0 MB.
+- **Visual:** Panah kursor minimalis berwarna aksen biru/ungu lembut (`#0A84FF` → `#B388FF`) dengan *name tag* kapsul kecil bertuliskan **`Orion`** di kanan-bawah ujung panah (persis estetika kursor multiplayer Figma/game co-op).
+- **State Gerak & Animasi:**
+  - **Idle:** Melayang tenang / parkir lembut di tepi layar saat tidak sedang menunjuk.
+  - **Pointing / Highlight:** Bergerak mulus (*smooth spring/cubic-bezier*) ke koordinat target `(x, y)` sambil memancarkan cincin *pulse* tipis + tooltip mini 1 baris (misal *"Error di sini"*).
+  - **Thinking / Listening:** Badge `Orion` berdenyut biru lembut mengikuti state suara/AI.
+  - **Hidden:** Sembunyi total saat mode *Snooze* atau dinonaktifkan pengguna.

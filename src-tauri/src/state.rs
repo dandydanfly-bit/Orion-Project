@@ -9,6 +9,7 @@ use tokio::sync::{Mutex, RwLock};
 pub const EVENT_STATUS_CHANGED: &str = "orion://status-changed";
 pub const EVENT_AI_CHUNK: &str = "orion://ai-chunk";
 pub const EVENT_PREFERENCES_UPDATED: &str = "orion://preferences-updated";
+pub const EVENT_CURSOR_UPDATE: &str = "orion://cursor-update";
 
 /// Global runtime status reflected by the Status Dot indicator.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +22,28 @@ pub enum OrionStatus {
     Offline,
     Snooze,
     PrivacyPaused,
+}
+
+/// Visual mode of the multiplayer-style AI Companion Cursor (`ai-cursor`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorMode {
+    Idle,
+    Pointing,
+    Thinking,
+    Listening,
+    Hidden,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursorUpdateEvent {
+    pub x: f64,
+    pub y: f64,
+    pub mode: CursorMode,
+    pub label: Option<String>,
+    pub hint: Option<String>,
+    pub color: Option<String>,
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,6 +110,14 @@ pub struct ProviderConfigView {
     pub masked_api_key: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_cursor_color() -> String {
+    "#0A84FF".to_string()
+}
+
 /// Non-secret user preferences persisted locally.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrionPreferences {
@@ -104,6 +135,10 @@ pub struct OrionPreferences {
     pub proactive_cooldown_mins: u64,
     pub active_provider_id: String,
     pub fast_provider_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub ai_cursor_enabled: bool,
+    #[serde(default = "default_cursor_color")]
+    pub cursor_color: String,
 }
 
 impl Default for OrionPreferences {
@@ -113,7 +148,7 @@ impl Default for OrionPreferences {
             show_hello_on_startup: true,
             theme: ThemeMode::Auto,
             dot_position: DotPosition::TopCenter,
-            shortcut: "CommandOrControl+Space".to_string(),
+            shortcut: "Alt+Space".to_string(),
             screen_awareness_enabled: true,
             voice_listening_enabled: false,
             voice_languages: vec![
@@ -128,6 +163,8 @@ impl Default for OrionPreferences {
             proactive_cooldown_mins: 10,
             active_provider_id: "gemini".to_string(),
             fast_provider_id: None,
+            ai_cursor_enabled: true,
+            cursor_color: default_cursor_color(),
         }
     }
 }
@@ -195,6 +232,7 @@ pub struct StatusChangedEvent {
     pub auto_privacy_protect: bool,
     pub screen_awareness_enabled: bool,
     pub voice_listening_enabled: bool,
+    pub ai_cursor_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -204,21 +242,28 @@ pub struct AppStateSnapshot {
     pub screen_awareness_enabled: bool,
     pub voice_listening_enabled: bool,
     pub auto_privacy_protect: bool,
+    pub ai_cursor_enabled: bool,
+    pub cursor_color: String,
     pub snooze_until_unix: Option<u64>,
     pub allow_once_until_unix: Option<u64>,
     pub active_provider_id: String,
     pub has_active_api_key: bool,
     pub shortcut: String,
+    pub theme: ThemeMode,
 }
 
 pub struct CoreState {
     pub preferences: OrionPreferences,
     pub providers: Vec<ProviderConfig>,
-    pub active_activity: Option<OrionStatus>, // Capturing / Listening / Thinking / Offline
+    pub active_activity: Option<OrionStatus>,
     pub privacy_guard_paused: bool,
     pub snooze_until_unix: Option<u64>,
     pub allow_once_until_unix: Option<u64>,
     pub last_error: Option<String>,
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+    pub cursor_mode: CursorMode,
+    pub cursor_hint: Option<String>,
 }
 
 impl CoreState {
@@ -231,6 +276,10 @@ impl CoreState {
             snooze_until_unix: None,
             allow_once_until_unix: None,
             last_error: None,
+            cursor_x: 160.0,
+            cursor_y: 120.0,
+            cursor_mode: CursorMode::Idle,
+            cursor_hint: None,
         }
     }
 
@@ -306,6 +355,26 @@ impl CoreState {
             auto_privacy_protect: self.preferences.auto_privacy_protect,
             screen_awareness_enabled: self.preferences.screen_awareness_enabled,
             voice_listening_enabled: self.preferences.voice_listening_enabled,
+            ai_cursor_enabled: self.preferences.ai_cursor_enabled,
+        }
+    }
+
+    pub fn cursor_event(&self) -> CursorUpdateEvent {
+        let visible = self.preferences.ai_cursor_enabled
+            && !self.is_snoozed()
+            && self.cursor_mode != CursorMode::Hidden;
+        CursorUpdateEvent {
+            x: self.cursor_x,
+            y: self.cursor_y,
+            mode: if visible {
+                self.cursor_mode
+            } else {
+                CursorMode::Hidden
+            },
+            label: Some("Orion".to_string()),
+            hint: self.cursor_hint.clone(),
+            color: Some(self.preferences.cursor_color.clone()),
+            visible,
         }
     }
 
@@ -316,11 +385,14 @@ impl CoreState {
             screen_awareness_enabled: self.preferences.screen_awareness_enabled,
             voice_listening_enabled: self.preferences.voice_listening_enabled,
             auto_privacy_protect: self.preferences.auto_privacy_protect,
+            ai_cursor_enabled: self.preferences.ai_cursor_enabled,
+            cursor_color: self.preferences.cursor_color.clone(),
             snooze_until_unix: self.snooze_until_unix,
             allow_once_until_unix: self.allow_once_until_unix,
             active_provider_id: self.preferences.active_provider_id.clone(),
             has_active_api_key,
             shortcut: self.preferences.shortcut.clone(),
+            theme: self.preferences.theme,
         }
     }
 }
@@ -331,6 +403,7 @@ pub struct AppState {
     pub inner: Arc<RwLock<CoreState>>,
     pub last_screen_frame: Arc<Mutex<Option<ScreenFrame>>>,
     pub active_chat_abort: Arc<Mutex<Option<JoinHandle<()>>>>,
+    pub active_request_id: Arc<RwLock<Option<String>>>,
 }
 
 impl AppState {
@@ -339,28 +412,52 @@ impl AppState {
             inner: Arc::new(RwLock::new(CoreState::new(preferences, providers))),
             last_screen_frame: Arc::new(Mutex::new(None)),
             active_chat_abort: Arc::new(Mutex::new(None)),
+            active_request_id: Arc::new(RwLock::new(None)),
         }
     }
 
     pub async fn emit_status(&self, app: &AppHandle) {
-        let event = {
+        let (status_ev, cursor_ev) = {
             let guard = self.inner.read().await;
-            guard.status_event()
+            (guard.status_event(), guard.cursor_event())
         };
-        let _ = app.emit(EVENT_STATUS_CHANGED, event);
+        let _ = app.emit(EVENT_STATUS_CHANGED, status_ev);
+        let _ = app.emit(EVENT_CURSOR_UPDATE, cursor_ev);
     }
 
-    pub async fn set_activity(&self, app: &AppHandle, activity: Option<OrionStatus>, error: Option<String>) {
-        let event = {
+    pub async fn emit_cursor(&self, app: &AppHandle) {
+        let cursor_ev = {
+            let guard = self.inner.read().await;
+            guard.cursor_event()
+        };
+        let _ = app.emit(EVENT_CURSOR_UPDATE, cursor_ev);
+    }
+
+    pub async fn set_activity(
+        &self,
+        app: &AppHandle,
+        activity: Option<OrionStatus>,
+        error: Option<String>,
+    ) {
+        let (status_ev, cursor_ev) = {
             let mut guard = self.inner.write().await;
             guard.active_activity = activity;
             guard.last_error = error;
-            guard.status_event()
+            // Sync AI cursor mode softly with active state.
+            guard.cursor_mode = match activity {
+                Some(OrionStatus::Thinking) => CursorMode::Thinking,
+                Some(OrionStatus::Listening) => CursorMode::Listening,
+                Some(OrionStatus::Capturing) => CursorMode::Pointing,
+                _ => CursorMode::Idle,
+            };
+            (guard.status_event(), guard.cursor_event())
         };
-        let _ = app.emit(EVENT_STATUS_CHANGED, event);
+        let _ = app.emit(EVENT_STATUS_CHANGED, status_ev);
+        let _ = app.emit(EVENT_CURSOR_UPDATE, cursor_ev);
     }
 
     pub async fn cancel_active_chat(&self) {
+        *self.active_request_id.write().await = None;
         let mut guard = self.active_chat_abort.lock().await;
         if let Some(handle) = guard.take() {
             handle.abort();

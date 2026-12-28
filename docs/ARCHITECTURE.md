@@ -24,8 +24,9 @@ flowchart TD
     subgraph UI["Frontend Webview (Lazy / Minimalis)"]
         W1["Welcome 'hello' Window (Destroyed after 3s)"]
         W2["Status Dot Window (Tiny, Always-on-Top)"]
-        W3["Floating Pill Window (Hidden until Shortcut)"]
+        W3["Floating Pill Window (Hidden until Alt+Space)"]
         W4["Settings Window (Created on Demand)"]
+        W5["AI Cursor Overlay Window (Transparent, Click-Through, No React)"]
     end
 
     subgraph CORE["Rust Core Engine (Tauri v2 Backend)"]

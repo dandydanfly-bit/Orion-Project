@@ -61,7 +61,7 @@ Orion bertindak sebagai **Navigator (*Co-pilot*)**, bukan Autopilot yang mengamb
 
 ### 4.2 Floating Pill / Quick Summon (`FR-02`)
 - **`FR-02.1` Global Shortcut:** Pengguna bisa memanggil *Floating Pill* dari aplikasi mana pun (termasuk aplikasi *fullscreen* non-exclusive) menggunakan shortcut:
-  - Default: **`Double-tap Ctrl`** atau **`Ctrl + Space`** (dapat dikustomisasi pengguna; hindari single `Ctrl` agar tidak bentrok dengan `Ctrl+C/V/S`).
+  - Default: **`Alt + Space`** (dapat dikustomisasi pengguna di Settings, termasuk opsi `Ctrl + Space` atau `Double-tap Ctrl`).
 - **`FR-02.2` Input Multimodal pada Pill:**
   - Input teks cepat (tekan `Enter` untuk kirim, `Shift+Enter` untuk baris baru, `Esc` untuk tutup).
   - Tombol mikrofon (*Push-to-Talk* atau *toggle voice*).
@@ -123,6 +123,15 @@ Orion bertindak sebagai **Navigator (*Co-pilot*)**, bukan Autopilot yang mengamb
   - **Local AI (Ollama / LM Studio):** 100% offline, gratis, tanpa API Key.
 - **`FR-08.2` Penyimpanan Aman:** API Key **tidak pernah** disimpan sebagai teks biasa (*plaintext*); wajib disimpan menggunakan **OS Credential Manager / Keychain**.
 - **`FR-08.3` Dual-Model Routing (Opsional):** Pengguna dapat memisahkan *Model Cepat/Murah* (untuk analisis ringkas & deteksi proaktif) dan *Model Utama/Pintar* (untuk jawaban mendalam di *Floating Pill*).
+
+### 4.9 AI Companion Cursor — "2 Kursor di Layar" (`FR-09`)
+- **`FR-09.1` Multiplayer-Style Cursor Presence:** Selain *Status Dot* dan *Floating Pill*, Orion memiliki **kursor AI visual sendiri** yang tampil di layar berdampingan dengan kursor mouse asli pengguna—seperti rekan satu tim di game *multiplayer* atau kolaborasi Figma.
+- **`FR-09.2` Non-Blocking & Click-Through:** Kursor Orion bersifat *overlay click-through* (`ignore_cursor_events`), sehingga tidak pernah mencuri fokus ketikan, tidak mengganggu pergerakan mouse asli pengguna, dan tidak menghalangi klik.
+- **`FR-09.3` Peran Kolaboratif (Navigator):**
+  - Menunjuk & melingkari area penting di layar (misal baris error kode, tombol yang dicari, atau bagian dokumen) disertai label nama kecil **`Orion`** dan gelembung teks singkat.
+  - Beranimasi sesuai state (`Idle`, `Pointing`, `Thinking`, `Listening`, `Hidden`).
+  - Dapat disembunyikan/dimatikan kapan saja lewat *Status Dot* atau *System Tray*.
+- **`FR-09.4` Kontrol Aksi Nyata (Opt-In Aman):** Secara default kursor Orion hanya memandu secara visual (*pointer/guide*). Aksi mengetik/mengklik otomatis ke aplikasi lain hanya aktif bila diizinkan secara eksplisit oleh pengguna per aksi atau lewat pengaturan khusus di versi lanjut.
 
 ---
 
