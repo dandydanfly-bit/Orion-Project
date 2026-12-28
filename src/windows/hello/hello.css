@@ -17,33 +17,31 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  animation: orion-exit 0.6s ease 2.2s forwards;
+  animation: orion-exit 0.65s cubic-bezier(0.4, 0, 0.2, 1) 2.75s forwards;
 }
 
 .hello-wordmark {
-  width: 320px;
-  height: 100px;
-  filter: drop-shadow(0 6px 24px rgba(10, 132, 255, 0.35));
+  width: 410px;
+  height: 140px;
+  filter: drop-shadow(0 8px 28px rgba(0, 0, 0, 0.48))
+    drop-shadow(0 0 18px rgba(100, 181, 255, 0.32));
 }
 
 .hello-stroke {
-  font-size: 76px;
-  font-weight: 300;
-  letter-spacing: -2px;
-  font-style: italic;
-  stroke-dasharray: 420;
-  stroke-dashoffset: 420;
-  animation: draw-hello 1.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  stroke-dasharray: 1000;
+  stroke-dashoffset: 1000;
+  animation: draw-hello 2.05s cubic-bezier(0.32, 0.04, 0.24, 1) 0.1s forwards;
 }
 
 .hello-sub {
-  margin: 4px 0 0;
-  font-size: 13px;
-  letter-spacing: 0.04em;
-  color: rgba(245, 245, 247, 0.85);
+  margin: 2px 0 0;
+  font-size: 13.5px;
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  color: rgba(245, 245, 247, 0.88);
   opacity: 0;
-  animation: fade-sub 0.8s ease 1.4s forwards;
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+  animation: fade-sub 0.7s ease 1.95s forwards;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
 }
 
 @keyframes draw-hello {
@@ -55,7 +53,7 @@ body {
 @keyframes fade-sub {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;

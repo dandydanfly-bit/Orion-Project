@@ -233,6 +233,8 @@ export const orionIpc = {
     model: string;
     fast_model?: string | null;
   }) => invoke<ProviderConfig[]>("save_provider_config", { config }),
+  deleteProviderConfig: (providerId: string) =>
+    invoke<ProviderConfig[]>("delete_provider_config", { providerId }),
   setActiveProvider: (providerId: string) =>
     invoke<AppStateSnapshot>("set_active_provider", { providerId }),
   saveApiKey: (providerId: string, apiKey: string) =>

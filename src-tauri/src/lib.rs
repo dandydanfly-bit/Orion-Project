@@ -187,16 +187,6 @@ fn toggle_pill_internal(app: &AppHandle) {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn apply_native_glass(win: &tauri::WebviewWindow) {
-    // Native Acrylic only on clean rectangular windows (Settings & Onboarding)
-    // so rounded Pill/Toast/Cursor transparent corners stay crisp without box artifacts.
-    let _ = window_vibrancy::apply_acrylic(win, Some((24, 24, 28, 125)));
-}
-
-#[cfg(not(target_os = "windows"))]
-fn apply_native_glass(_win: &tauri::WebviewWindow) {}
-
 fn open_settings_internal(app: &AppHandle) {
     if let Some(existing) = app.get_webview_window(SETTINGS_WINDOW) {
         let _ = existing.show();
@@ -204,21 +194,18 @@ fn open_settings_internal(app: &AppHandle) {
         return;
     }
 
-    if let Ok(win) = WebviewWindowBuilder::new(
+    let _ = WebviewWindowBuilder::new(
         app,
         SETTINGS_WINDOW,
         WebviewUrl::App("src/windows/settings/index.html".into()),
     )
     .title("Orion — Settings")
-    .inner_size(780.0, 560.0)
+    .inner_size(820.0, 580.0)
     .center()
     .resizable(false)
     .transparent(true)
     .decorations(false)
-    .build()
-    {
-        apply_native_glass(&win);
-    }
+    .build();
 }
 
 fn open_onboarding_internal(app: &AppHandle) {
@@ -228,21 +215,18 @@ fn open_onboarding_internal(app: &AppHandle) {
         return;
     }
 
-    if let Ok(win) = WebviewWindowBuilder::new(
+    let _ = WebviewWindowBuilder::new(
         app,
         ONBOARDING_WINDOW,
         WebviewUrl::App("src/windows/onboarding/index.html".into()),
     )
     .title("Welcome to Orion")
-    .inner_size(560.0, 440.0)
+    .inner_size(640.0, 520.0)
     .center()
     .resizable(false)
     .transparent(true)
     .decorations(false)
-    .build()
-    {
-        apply_native_glass(&win);
-    }
+    .build();
 }
 
 fn register_shortcut_safe(
@@ -806,6 +790,28 @@ async fn save_provider_config(
             *existing = config;
         } else {
             guard.providers.push(config);
+        }
+    }
+    persist_state(&app, &state).await?;
+    list_provider_configs(state).await
+}
+
+#[tauri::command]
+async fn delete_provider_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<Vec<ProviderConfigView>, String> {
+    let _ = keychain::delete_api_key(&provider_id);
+    {
+        let mut guard = state.inner.write().await;
+        guard.providers.retain(|p| p.id != provider_id);
+        if guard.preferences.active_provider_id == provider_id {
+            guard.preferences.active_provider_id = guard
+                .providers
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| "gemini".to_string());
         }
     }
     persist_state(&app, &state).await?;
@@ -1471,6 +1477,7 @@ pub fn run() {
             preview_pii_redaction,
             list_provider_configs,
             save_provider_config,
+            delete_provider_config,
             set_active_provider,
             save_api_key,
             get_masked_api_key,

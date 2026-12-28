@@ -3,6 +3,7 @@ import {
   orionIpc,
   type OrionPreferences,
   type ProviderConfig,
+  type ProviderKind,
   type VoiceMode,
 } from "../../lib/ipc";
 import { applyTheme } from "../../lib/theme";
@@ -19,32 +20,96 @@ export function OnboardingApp() {
   const [prefs, setPrefs] = useState<OrionPreferences | null>(null);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [selectedId, setSelectedId] = useState("gemini");
+  const [customMode, setCustomMode] = useState(false);
+
+  // Editable provider fields (works for both built-in and custom providers)
+  const [customName, setCustomName] = useState("");
+  const [customKind, setCustomKind] = useState<ProviderKind>("openai_compat");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [model, setModel] = useState("");
+  const [fastModel, setFastModel] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
+  function syncFields(p: ProviderConfig | undefined) {
+    if (!p) return;
+    setBaseUrl(p.base_url);
+    setModel(p.model);
+    setFastModel(p.fast_model ?? "");
+    setApiKey("");
+    setTestResult(null);
+  }
+
   useEffect(() => {
-    void Promise.all([orionIpc.getPreferences(), orionIpc.listProviderConfigs()]).then(
-      ([p, list]) => {
-        setPrefs(p);
-        applyTheme(p.theme);
+    void Promise.allSettled([orionIpc.getPreferences(), orionIpc.listProviderConfigs()]).then(
+      ([pRes, listRes]) => {
+        const p = pRes.status === "fulfilled" ? pRes.value : null;
+        const list = listRes.status === "fulfilled" ? listRes.value : [];
+        if (p) {
+          setPrefs(p);
+          applyTheme(p.theme);
+        }
         setProviders(list);
-        setSelectedId(p.active_provider_id || "gemini");
+        const initialId = p?.active_provider_id || list[0]?.id || "gemini";
+        setSelectedId(initialId);
+        syncFields(list.find((item) => item.id === initialId) ?? list[0]);
       },
     );
   }, []);
 
   const current = providers.find((p) => p.id === selectedId);
+  const needsKey = customMode ? customKind !== "ollama" : Boolean(current?.requires_api_key);
 
-  async function saveKeyAndTest() {
-    if (!current) return;
+  async function saveAndTest() {
     setTestResult(null);
     try {
-      await orionIpc.setActiveProvider(current.id);
-      if (current.requires_api_key && apiKey.trim()) {
-        await orionIpc.saveApiKey(current.id, apiKey.trim());
+      let targetId = selectedId;
+
+      if (customMode) {
+        const cleanName = customName.trim();
+        if (!cleanName) {
+          setTestResult({ ok: false, text: "Masukkan nama provider kustom terlebih dahulu." });
+          return;
+        }
+        if (!baseUrl.trim() || !model.trim()) {
+          setTestResult({ ok: false, text: "Base URL dan Nama Model wajib diisi." });
+          return;
+        }
+        const slug = cleanName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "");
+        targetId = `custom-${slug || Date.now()}`;
+        const updatedList = await orionIpc.saveProviderConfig({
+          id: targetId,
+          label: cleanName,
+          kind: customKind,
+          base_url: baseUrl.trim(),
+          model: model.trim(),
+          fast_model: fastModel.trim() || null,
+        });
+        setProviders(updatedList);
+        setSelectedId(targetId);
+        setCustomMode(false);
+      } else if (current) {
+        const updatedList = await orionIpc.saveProviderConfig({
+          id: current.id,
+          label: current.label,
+          kind: current.kind,
+          base_url: baseUrl.trim() || current.base_url,
+          model: model.trim() || current.model,
+          fast_model: fastModel.trim() || null,
+        });
+        setProviders(updatedList);
+      }
+
+      await orionIpc.setActiveProvider(targetId);
+      if (needsKey && apiKey.trim()) {
+        await orionIpc.saveApiKey(targetId, apiKey.trim());
         setApiKey("");
       }
-      const msg = await orionIpc.testProviderConnection(current.id);
+
+      const msg = await orionIpc.testProviderConnection(targetId);
       setTestResult({ ok: true, text: msg });
       setProviders(await orionIpc.listProviderConfigs());
     } catch (err) {
@@ -71,7 +136,7 @@ export function OnboardingApp() {
   return (
     <div
       className="orion-glass h-screen w-screen flex flex-col overflow-hidden select-none"
-      style={{ borderRadius: "18px" }}
+      style={{ borderRadius: "18px", background: "rgba(24, 24, 28, 0.94)" }}
     >
       <div
         data-tauri-drag-region
@@ -91,64 +156,163 @@ export function OnboardingApp() {
         </button>
       </div>
 
-      <main className="flex-1 p-6 flex flex-col gap-4 overflow-y-auto">
+      <main className="flex-1 p-5 flex flex-col gap-3.5 overflow-y-auto">
         {step === 1 && (
           <>
             <div>
-              <h1 className="text-lg font-semibold m-0">Pilih AI Provider (BYOK)</h1>
+              <h1 className="text-[17px] font-semibold m-0">Pilih AI Provider (BYOK — Bebas)</h1>
               <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
-                API Key disimpan aman di Windows Credential Manager, bukan file teks.
+                Pilih dari 12+ provider populer atau tambah endpoint custom apa pun (OpenAI-compatible / lokal).
               </p>
             </div>
-            <div className="flex flex-wrap gap-2">
+
+            <div className="flex flex-wrap gap-1.5">
               {providers.map((p) => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={() => {
+                    setCustomMode(false);
                     setSelectedId(p.id);
-                    setTestResult(null);
+                    syncFields(p);
                   }}
-                  className={`px-3 py-1.5 rounded-lg border text-xs ${
-                    selectedId === p.id
-                      ? "border-[#0a84ff] bg-[#0a84ff]/20 text-white"
-                      : "border-white/15 bg-white/5 text-[var(--orion-text-secondary)]"
+                  className={`px-2.5 py-1.5 rounded-lg border text-[11.5px] transition-colors ${
+                    !customMode && selectedId === p.id
+                      ? "border-[#0a84ff] bg-[#0a84ff]/22 text-white font-medium"
+                      : "border-white/12 bg-white/5 text-[var(--orion-text-secondary)] hover:text-white"
                   }`}
                 >
                   {p.label}
                 </button>
               ))}
-            </div>
-            {current?.requires_api_key && (
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder={
-                  current.masked_api_key
-                    ? `Tersimpan: ${current.masked_api_key} (isi untuk ganti)`
-                    : `Masukkan API Key ${current.label}…`
-                }
-                className="px-3 py-2 rounded-xl bg-black/30 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
-              />
-            )}
-            <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => void saveKeyAndTest()}
-                className="px-3.5 py-1.5 rounded-lg bg-white/12 border border-white/15 text-xs hover:bg-white/20"
+                onClick={() => {
+                  setCustomMode(true);
+                  setCustomName("");
+                  setCustomKind("openai_compat");
+                  setBaseUrl("https://");
+                  setModel("");
+                  setFastModel("");
+                  setApiKey("");
+                  setTestResult(null);
+                }}
+                className={`px-2.5 py-1.5 rounded-lg border text-[11.5px] transition-colors ${
+                  customMode
+                    ? "border-[#30d158] bg-[#30d158]/20 text-[#86efac] font-medium"
+                    : "border-dashed border-white/25 bg-white/5 text-white/80 hover:border-white/45"
+                }`}
               >
-                Simpan &amp; Test Connection
+                + Custom Provider
               </button>
-              {testResult && (
-                <span
-                  className={`text-xs ${
-                    testResult.ok ? "text-[#30d158]" : "text-[#ff6961]"
-                  }`}
-                >
-                  {testResult.ok ? `✓ ${testResult.text}` : `✗ ${testResult.text}`}
-                </span>
+            </div>
+
+            <div className="rounded-xl border border-white/10 bg-white/5 p-3.5 flex flex-col gap-2.5">
+              {customMode && (
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-[var(--orion-text-secondary)]">Nama Provider</span>
+                    <input
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder="contoh: Cerebras / Qwen / Proxy"
+                      className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-[11px]">
+                    <span className="text-[var(--orion-text-secondary)]">Tipe API</span>
+                    <select
+                      value={customKind}
+                      onChange={(e) => setCustomKind(e.target.value as ProviderKind)}
+                      className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    >
+                      <option value="openai_compat" className="bg-[#1c1c1e]">
+                        OpenAI-Compatible
+                      </option>
+                      <option value="gemini" className="bg-[#1c1c1e]">
+                        Google Gemini
+                      </option>
+                      <option value="anthropic" className="bg-[#1c1c1e]">
+                        Anthropic Claude
+                      </option>
+                      <option value="ollama" className="bg-[#1c1c1e]">
+                        Local / Tanpa API Key
+                      </option>
+                    </select>
+                  </label>
+                </div>
               )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="flex flex-col gap-1 text-[11px]">
+                  <span className="text-[var(--orion-text-secondary)]">Model Utama</span>
+                  <input
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="contoh: gemini-2.5-flash"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11px]">
+                  <span className="text-[var(--orion-text-secondary)]">
+                    Fast Model (Opsional)
+                  </span>
+                  <input
+                    value={fastModel}
+                    onChange={(e) => setFastModel(e.target.value)}
+                    placeholder="Otomatis ikut model utama"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  />
+                </label>
+              </div>
+
+              <label className="flex flex-col gap-1 text-[11px]">
+                <span className="text-[var(--orion-text-secondary)]">Base URL Endpoint</span>
+                <input
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://api.example.com/v1"
+                  className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                />
+              </label>
+
+              {needsKey && (
+                <label className="flex flex-col gap-1 text-[11px]">
+                  <span className="text-[var(--orion-text-secondary)]">
+                    API Key (Disimpan di Windows Credential Manager){" "}
+                    {!customMode && current?.masked_api_key
+                      ? `· Tersimpan: ${current.masked_api_key}`
+                      : ""}
+                  </span>
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="Tempel API Key kamu di sini…"
+                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  />
+                </label>
+              )}
+
+              <div className="flex items-center gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void saveAndTest()}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#0a84ff] text-white text-xs font-medium hover:bg-[#1a8dff]"
+                >
+                  Simpan &amp; Test Connection
+                </button>
+                {testResult && (
+                  <span
+                    className={`text-xs truncate ${
+                      testResult.ok ? "text-[#30d158]" : "text-[#ff6961]"
+                    }`}
+                    title={testResult.text}
+                  >
+                    {testResult.ok ? `✓ ${testResult.text}` : `✗ ${testResult.text}`}
+                  </span>
+                )}
+              </div>
             </div>
           </>
         )}
@@ -156,7 +320,7 @@ export function OnboardingApp() {
         {step === 2 && prefs && (
           <>
             <div>
-              <h1 className="text-lg font-semibold m-0">Bahasa &amp; Mode Suara</h1>
+              <h1 className="text-[17px] font-semibold m-0">Bahasa &amp; Mode Suara</h1>
               <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
                 Orion mendukung code-switching alami di 4 bahasa utama.
               </p>
@@ -208,7 +372,7 @@ export function OnboardingApp() {
         {step === 3 && prefs && (
           <>
             <div>
-              <h1 className="text-lg font-semibold m-0">Privasi &amp; Kursor Orion</h1>
+              <h1 className="text-[17px] font-semibold m-0">Privasi &amp; Kursor Orion</h1>
               <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
                 Semua siap! Konfirmasi perlindungan privasi dan kursor multiplayer Orion.
               </p>
@@ -241,8 +405,9 @@ export function OnboardingApp() {
                 />
               </label>
               <div className="text-[11px] text-[var(--orion-text-secondary)] border-t border-white/10 pt-2">
-                Shortcut Floating Pill: <strong className="text-white">{prefs.shortcut}</strong>{" "}
-                (bisa diubah kapan saja di Settings atau lewat klik Status Dot).
+                Panggil Pill kapan saja dengan{" "}
+                <strong className="text-white">Double-tap Ctrl</strong> atau{" "}
+                <strong className="text-white">{prefs.shortcut}</strong>.
               </div>
             </div>
           </>
@@ -252,7 +417,11 @@ export function OnboardingApp() {
       <footer className="h-14 px-6 border-t border-white/10 flex items-center justify-between shrink-0">
         <button
           type="button"
-          onClick={() => (step === 1 ? void orionIpc.completeOnboarding() : setStep((s) => (s - 1) as 1 | 2 | 3))}
+          onClick={() =>
+            step === 1
+              ? void orionIpc.completeOnboarding()
+              : setStep((s) => (s - 1) as 1 | 2 | 3)
+          }
           className="px-3 py-1.5 rounded-lg text-xs text-[var(--orion-text-secondary)] hover:text-white"
         >
           {step === 1 ? "Lewati Dulu" : "Kembali"}

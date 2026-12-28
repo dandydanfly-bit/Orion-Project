@@ -73,9 +73,13 @@ function Toggle({
 
 export function SettingsApp() {
   const [tab, setTab] = useState<TabId>("general");
+  const [loading, setLoading] = useState(true);
   const [prefs, setPrefs] = useState<OrionPreferences | null>(null);
   const [providers, setProviders] = useState<ProviderConfig[]>([]);
   const [selectedId, setSelectedId] = useState("gemini");
+  const [addingCustom, setAddingCustom] = useState(false);
+  const [customName, setCustomName] = useState("");
+  const [customKind, setCustomKind] = useState<ProviderConfig["kind"]>("openai_compat");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [editModel, setEditModel] = useState("");
   const [editFastModel, setEditFastModel] = useState("");
@@ -89,41 +93,103 @@ export function SettingsApp() {
   const [notice, setNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
 
   async function refreshAll() {
-    const [p, list, snap, usage] = await Promise.all([
+    setLoading(true);
+    const [pRes, listRes, snapRes, usageRes] = await Promise.allSettled([
       orionIpc.getPreferences(),
       orionIpc.listProviderConfigs(),
       orionIpc.getAppState(),
-      orionIpc.getDailyUsage().catch(() => [] as DailyUsageRow[]),
+      orionIpc.getDailyUsage(),
     ]);
-    setPrefs(p);
-    setSensitiveAppsDraft(p.sensitive_apps.join(", "));
-    applyTheme(p.theme);
-    setProviders(list);
-    setShortcutError(snap.shortcut_error ?? null);
-    setUsageRows(usage);
-    const active = list.find((item) => item.id === selectedId) ?? list[0];
-    if (active) {
-      setSelectedId(active.id);
-      setEditModel(active.model);
-      setEditFastModel(active.fast_model ?? "");
-      setEditBaseUrl(active.base_url);
+
+    if (pRes.status === "fulfilled") {
+      setPrefs(pRes.value);
+      setSensitiveAppsDraft(pRes.value.sensitive_apps.join(", "));
+      applyTheme(pRes.value.theme);
+    } else {
+      setNotice({ kind: "err", text: `Gagal memuat preferensi: ${String(pRes.reason)}` });
     }
+
+    if (listRes.status === "fulfilled") {
+      const list = listRes.value;
+      setProviders(list);
+      const active = list.find((item) => item.id === selectedId) ?? list[0];
+      if (active) {
+        setSelectedId(active.id);
+        setEditModel(active.model);
+        setEditFastModel(active.fast_model ?? "");
+        setEditBaseUrl(active.base_url);
+      }
+    }
+
+    if (snapRes.status === "fulfilled") {
+      setShortcutError(snapRes.value.shortcut_error ?? null);
+    }
+
+    if (usageRes.status === "fulfilled") {
+      setUsageRows(usageRes.value);
+    }
+    setLoading(false);
   }
 
   useEffect(() => {
-    void refreshAll().catch(() => {});
+    void refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const currentProvider = providers.find((p) => p.id === selectedId);
 
   function selectProvider(p: ProviderConfig) {
+    setAddingCustom(false);
     setSelectedId(p.id);
     setEditModel(p.model);
     setEditFastModel(p.fast_model ?? "");
     setEditBaseUrl(p.base_url);
     setApiKeyInput("");
     setNotice(null);
+  }
+
+  async function handleCreateCustomProvider() {
+    const cleanName = customName.trim();
+    if (!cleanName || !editBaseUrl.trim() || !editModel.trim()) {
+      setNotice({ kind: "err", text: "Nama, Base URL, dan Model Utama wajib diisi." });
+      return;
+    }
+    const slug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const newId = `custom-${slug || Date.now()}`;
+    try {
+      const list = await orionIpc.saveProviderConfig({
+        id: newId,
+        label: cleanName,
+        kind: customKind,
+        base_url: editBaseUrl.trim(),
+        model: editModel.trim(),
+        fast_model: editFastModel.trim() || null,
+      });
+      if (customKind !== "ollama" && apiKeyInput.trim()) {
+        await orionIpc.saveApiKey(newId, apiKeyInput.trim());
+        setApiKeyInput("");
+      }
+      setProviders(list);
+      setAddingCustom(false);
+      setSelectedId(newId);
+      setNotice({ kind: "ok", text: `Custom provider '${cleanName}' ditambahkan.` });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
+  }
+
+  async function handleDeleteProvider(id: string) {
+    try {
+      const list = await orionIpc.deleteProviderConfig(id);
+      setProviders(list);
+      if (list[0]) selectProvider(list[0]);
+      setNotice({ kind: "ok", text: "Provider kustom dihapus." });
+    } catch (err) {
+      setNotice({ kind: "err", text: String(err) });
+    }
   }
 
   async function savePrefs(patch: Partial<OrionPreferences>) {
@@ -224,7 +290,7 @@ export function SettingsApp() {
   return (
     <div
       className="orion-glass h-screen w-screen flex flex-col overflow-hidden select-none"
-      style={{ borderRadius: "16px" }}
+      style={{ borderRadius: "16px", background: "rgba(24, 24, 28, 0.94)" }}
     >
       {/* Sleek macOS-style draggable titlebar */}
       <div
@@ -268,6 +334,12 @@ export function SettingsApp() {
         </aside>
 
         <main className="flex-1 p-5 overflow-y-auto flex flex-col gap-4">
+          {loading && !prefs && (
+            <div className="text-xs text-[var(--orion-text-secondary)] py-8 text-center">
+              Memuat pengaturan Orion…
+            </div>
+          )}
+
           {notice && (
             <div
               className={`text-xs px-3 py-2 rounded-lg border ${
@@ -476,7 +548,124 @@ export function SettingsApp() {
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddingCustom(true);
+                    setCustomName("");
+                    setCustomKind("openai_compat");
+                    setEditBaseUrl("https://");
+                    setEditModel("");
+                    setEditFastModel("");
+                    setApiKeyInput("");
+                    setNotice(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg border text-xs transition-colors ${
+                    addingCustom
+                      ? "border-[#30d158] bg-[#30d158]/20 text-[#86efac]"
+                      : "border-dashed border-white/25 bg-white/5 text-white/80 hover:border-white/45"
+                  }`}
+                >
+                  + Custom Provider
+                </button>
               </div>
+
+              {addingCustom && (
+                <section className="flex flex-col gap-3 rounded-xl border border-[#30d158]/35 bg-white/5 p-4">
+                  <div className="text-xs font-semibold text-[#86efac]">
+                    Tambah Custom AI Provider (Bebas)
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--orion-text-secondary)]">Nama Provider</span>
+                      <input
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                        placeholder="contoh: Cerebras / Qwen / Proxy"
+                        className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--orion-text-secondary)]">Tipe API</span>
+                      <select
+                        value={customKind}
+                        onChange={(e) =>
+                          setCustomKind(e.target.value as ProviderConfig["kind"])
+                        }
+                        className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      >
+                        <option value="openai_compat" className="bg-[#1c1c1e]">
+                          OpenAI-Compatible
+                        </option>
+                        <option value="gemini" className="bg-[#1c1c1e]">
+                          Google Gemini
+                        </option>
+                        <option value="anthropic" className="bg-[#1c1c1e]">
+                          Anthropic Claude
+                        </option>
+                        <option value="ollama" className="bg-[#1c1c1e]">
+                          Local / Tanpa API Key
+                        </option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--orion-text-secondary)]">Model Utama</span>
+                      <input
+                        value={editModel}
+                        onChange={(e) => setEditModel(e.target.value)}
+                        placeholder="contoh: qwen-plus"
+                        className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--orion-text-secondary)]">Fast Model (Opsional)</span>
+                      <input
+                        value={editFastModel}
+                        onChange={(e) => setEditFastModel(e.target.value)}
+                        placeholder="Opsional"
+                        className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      />
+                    </label>
+                  </div>
+                  <label className="flex flex-col gap-1 text-xs">
+                    <span className="text-[var(--orion-text-secondary)]">Base URL Endpoint</span>
+                    <input
+                      value={editBaseUrl}
+                      onChange={(e) => setEditBaseUrl(e.target.value)}
+                      placeholder="https://api.example.com/v1"
+                      className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    />
+                  </label>
+                  {customKind !== "ollama" && (
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--orion-text-secondary)]">API Key (Opsional sekarang)</span>
+                      <input
+                        type="password"
+                        value={apiKeyInput}
+                        onChange={(e) => setApiKeyInput(e.target.value)}
+                        placeholder="Tempel API Key…"
+                        className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      />
+                    </label>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCreateCustomProvider()}
+                      className="px-3.5 py-1.5 rounded-lg bg-[#30d158] text-black text-xs font-semibold"
+                    >
+                      Simpan Custom Provider
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddingCustom(false)}
+                      className="px-3 py-1.5 rounded-lg border border-white/15 text-xs"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </section>
+              )}
 
               <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 flex flex-col gap-2">
                 <div className="flex items-center justify-between gap-3">
@@ -630,6 +819,15 @@ export function SettingsApp() {
                     >
                       Test Connection
                     </button>
+                    {currentProvider.id.startsWith("custom-") && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteProvider(currentProvider.id)}
+                        className="px-3 py-1.5 rounded-lg border border-[#ff453a]/40 text-[#ff8a84] text-xs"
+                      >
+                        Hapus Provider
+                      </button>
+                    )}
                   </div>
                 </section>
               )}

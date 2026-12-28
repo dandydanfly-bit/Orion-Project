@@ -8,25 +8,52 @@
   </head>
   <body>
     <main class="hello-stage" id="stage">
-      <svg class="hello-wordmark" viewBox="0 0 360 110" fill="none" aria-label="hello">
+      <!-- Continuous Apple-inspired cursive handwritten "hello" script -->
+      <svg
+        class="hello-wordmark"
+        viewBox="0 0 560 190"
+        fill="none"
+        xmlns="http://www.w3.org/2000/svg"
+        aria-label="hello"
+      >
         <defs>
-          <linearGradient id="orion-grad" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stop-color="#f5f5f7" />
-            <stop offset="50%" stop-color="#64b5ff" />
-            <stop offset="100%" stop-color="#b388ff" />
+          <linearGradient id="apple-hello-grad" x1="0%" y1="0%" x2="100%" y2="15%">
+            <stop offset="0%" stop-color="#ffffff" />
+            <stop offset="52%" stop-color="#e5f1ff" />
+            <stop offset="100%" stop-color="#a5c8ff" />
           </linearGradient>
         </defs>
-        <text
-          x="50%"
-          y="74"
-          text-anchor="middle"
-          stroke="url(#orion-grad)"
-          stroke-width="2.2"
-          fill="transparent"
+        <path
           class="hello-stroke"
-        >
-          hello
-        </text>
+          pathLength="1000"
+          d="M 46 132
+             C 76 116, 120 62, 126 36
+             C 130 18, 114 14, 102 28
+             C 88 46, 76 96, 66 144
+             C 78 114, 100 84, 120 84
+             C 136 84, 134 110, 128 130
+             C 124 144, 144 146, 168 124
+             C 192 102, 214 82, 206 72
+             C 198 62, 174 78, 168 106
+             C 162 134, 186 148, 218 132
+             C 254 114, 294 60, 300 32
+             C 304 16, 288 14, 276 30
+             C 262 50, 252 102, 260 132
+             C 266 150, 292 146, 322 122
+             C 356 96, 388 56, 394 32
+             C 398 16, 382 14, 370 30
+             C 356 50, 346 102, 354 132
+             C 360 150, 386 146, 412 122
+             C 432 104, 452 84, 474 84
+             C 496 84, 504 106, 492 128
+             C 480 148, 448 150, 434 134
+             C 420 118, 432 88, 456 84
+             C 478 80, 498 96, 520 88"
+          stroke="url(#apple-hello-grad)"
+          stroke-width="10.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
       </svg>
       <p class="hello-sub">Orion is ready.</p>
     </main>
