@@ -3,8 +3,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    build_http_client, drain_sse_data_lines, flush_sse_buffer, AiError, AiProvider, Attachment,
-    ChatRequest, ChatRole, ChunkCallback,
+    build_http_client, decode_text_attachment, drain_sse_data_lines, flush_sse_buffer, AiError,
+    AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
 };
 
 /// Unified adapter for OpenAI, Groq, OpenRouter, DeepSeek, Together, LM Studio, and Ollama (`/v1`).
@@ -37,7 +37,12 @@ impl OpenAiCompatProvider {
     }
 
     fn push_attachment_part(parts: &mut Vec<Value>, att: &Attachment) {
-        if att.mime_type.starts_with("image/") {
+        if let Some(text_block) = decode_text_attachment(att) {
+            parts.push(json!({
+                "type": "text",
+                "text": text_block
+            }));
+        } else if att.mime_type.starts_with("image/") {
             let data_url = format!("data:{};base64,{}", att.mime_type, att.data_base64);
             parts.push(json!({
                 "type": "image_url",
@@ -47,7 +52,10 @@ impl OpenAiCompatProvider {
             let label = att.file_name.as_deref().unwrap_or("attachment");
             parts.push(json!({
                 "type": "text",
-                "text": format!("[Lampiran {label} ({}) disertakan]", att.mime_type)
+                "text": format!(
+                    "[Lampiran biner '{label}' ({}) tidak dapat dibaca langsung oleh adaptor OpenAI-compatible; gunakan Gemini untuk PDF native.]",
+                    att.mime_type
+                )
             }));
         }
     }

@@ -1,13 +1,27 @@
 @import "tailwindcss";
 
-:root {
+:root,
+:root[data-theme="dark"] {
   /* Dark Mode Default — Nyaman untuk Coding & Malam (UI_UX_SPEC.md) */
-  --orion-glass-bg: rgba(28, 28, 30, 0.72);
-  --orion-glass-border: rgba(255, 255, 255, 0.12);
+  --orion-glass-bg: rgba(28, 28, 30, 0.78);
+  --orion-glass-border: rgba(255, 255, 255, 0.13);
+  --orion-surface-subtle: rgba(255, 255, 255, 0.06);
+  --orion-surface-user: rgba(10, 132, 255, 0.22);
   --orion-text-primary: #f5f5f7;
-  --orion-text-secondary: #8e8e93;
+  --orion-text-secondary: #98989f;
   --orion-accent: #0a84ff;
-  --orion-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  --orion-shadow: 0 12px 40px rgba(0, 0, 0, 0.38);
+
+  /* Syntax Highlight Tokens (Dark) */
+  --code-bg: rgba(12, 13, 18, 0.78);
+  --code-header-bg: rgba(255, 255, 255, 0.06);
+  --code-border: rgba(255, 255, 255, 0.1);
+  --code-text: #e5e7eb;
+  --code-kw: #c084fc;
+  --code-str: #86efac;
+  --code-num: #fbbf24;
+  --code-cmt: #6b7280;
+  --code-type: #60a5fa;
 
   /* Status Dot Colors */
   --status-standby: #ffd60a;
@@ -26,14 +40,48 @@
   --radius-popover: 14px;
 }
 
+:root[data-theme="light"] {
+  --orion-glass-bg: rgba(245, 245, 247, 0.86);
+  --orion-glass-border: rgba(0, 0, 0, 0.1);
+  --orion-surface-subtle: rgba(0, 0, 0, 0.045);
+  --orion-surface-user: rgba(0, 122, 255, 0.14);
+  --orion-text-primary: #1d1d1f;
+  --orion-text-secondary: #636368;
+  --orion-accent: #007aff;
+  --orion-shadow: 0 12px 36px rgba(0, 0, 0, 0.16);
+
+  /* Syntax Highlight Tokens (Light) */
+  --code-bg: rgba(240, 242, 246, 0.96);
+  --code-header-bg: rgba(0, 0, 0, 0.045);
+  --code-border: rgba(0, 0, 0, 0.1);
+  --code-text: #1f2937;
+  --code-kw: #7c3aed;
+  --code-str: #15803d;
+  --code-num: #b45309;
+  --code-cmt: #6b7280;
+  --code-type: #1d4ed8;
+}
+
 @media (prefers-color-scheme: light) {
-  :root {
-    --orion-glass-bg: rgba(245, 245, 247, 0.78);
-    --orion-glass-border: rgba(0, 0, 0, 0.08);
+  :root:not([data-theme="dark"]) {
+    --orion-glass-bg: rgba(245, 245, 247, 0.86);
+    --orion-glass-border: rgba(0, 0, 0, 0.1);
+    --orion-surface-subtle: rgba(0, 0, 0, 0.045);
+    --orion-surface-user: rgba(0, 122, 255, 0.14);
     --orion-text-primary: #1d1d1f;
-    --orion-text-secondary: #6e6e73;
+    --orion-text-secondary: #636368;
     --orion-accent: #007aff;
-    --orion-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+    --orion-shadow: 0 12px 36px rgba(0, 0, 0, 0.16);
+
+    --code-bg: rgba(240, 242, 246, 0.96);
+    --code-header-bg: rgba(0, 0, 0, 0.045);
+    --code-border: rgba(0, 0, 0, 0.1);
+    --code-text: #1f2937;
+    --code-kw: #7c3aed;
+    --code-str: #15803d;
+    --code-num: #b45309;
+    --code-cmt: #6b7280;
+    --code-type: #1d4ed8;
   }
 }
 
@@ -55,4 +103,30 @@ body {
   -webkit-backdrop-filter: blur(24px) saturate(180%);
   border: 1px solid var(--orion-glass-border);
   box-shadow: var(--orion-shadow);
+}
+
+.orion-md pre {
+  margin: 0;
+}
+
+.orion-md code {
+  font-family: var(--orion-font-mono);
+}
+
+.tok-kw {
+  color: var(--code-kw);
+  font-weight: 500;
+}
+.tok-str {
+  color: var(--code-str);
+}
+.tok-num {
+  color: var(--code-num);
+}
+.tok-cmt {
+  color: var(--code-cmt);
+  font-style: italic;
+}
+.tok-type {
+  color: var(--code-type);
 }

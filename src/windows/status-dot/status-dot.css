@@ -225,22 +225,40 @@ body {
   border-color: rgba(10, 132, 255, 0.55);
 }
 
+:root[data-theme="light"] .dot-capsule,
+:root[data-theme="light"] .quick-menu {
+  background: rgba(245, 245, 247, 0.9);
+  border-color: rgba(0, 0, 0, 0.1);
+  color: #1d1d1f;
+}
+:root[data-theme="light"] .menu-header,
+:root[data-theme="light"] .menu-btn,
+:root[data-theme="light"] .snooze-btn {
+  color: #1d1d1f;
+}
+:root[data-theme="light"] .menu-btn:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+:root[data-theme="light"] .menu-sep {
+  background: rgba(0, 0, 0, 0.08);
+}
+
 @media (prefers-color-scheme: light) {
-  .dot-capsule,
-  .quick-menu {
-    background: rgba(245, 245, 247, 0.88);
+  :root:not([data-theme="dark"]) .dot-capsule,
+  :root:not([data-theme="dark"]) .quick-menu {
+    background: rgba(245, 245, 247, 0.9);
     border-color: rgba(0, 0, 0, 0.1);
     color: #1d1d1f;
   }
-  .menu-header,
-  .menu-btn,
-  .snooze-btn {
+  :root:not([data-theme="dark"]) .menu-header,
+  :root:not([data-theme="dark"]) .menu-btn,
+  :root:not([data-theme="dark"]) .snooze-btn {
     color: #1d1d1f;
   }
-  .menu-btn:hover {
+  :root:not([data-theme="dark"]) .menu-btn:hover {
     background: rgba(0, 0, 0, 0.06);
   }
-  .menu-sep {
+  :root:not([data-theme="dark"]) .menu-sep {
     background: rgba(0, 0, 0, 0.08);
   }
 }

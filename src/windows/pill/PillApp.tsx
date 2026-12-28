@@ -2,19 +2,26 @@ import {
   useEffect,
   useRef,
   useState,
+  type ClipboardEvent,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
 import {
   onAiChunk,
+  onPreferencesUpdated,
   onStatusChanged,
   orionIpc,
   type AppStateSnapshot,
   type Attachment,
+  type ConversationSummary,
+  type StoredMessage,
 } from "../../lib/ipc";
+import { applyTheme } from "../../lib/theme";
+import { MarkdownView } from "./MarkdownView";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB safety cap per dropped file
+const MAX_DOM_MESSAGES = 16; // RAM-first cap honoring ARCHITECTURE.md §4
 
 function fileToAttachment(file: File): Promise<Attachment> {
   return new Promise((resolve, reject) => {
@@ -31,7 +38,7 @@ function fileToAttachment(file: File): Promise<Attachment> {
       resolve({
         mime_type: file.type || "application/octet-stream",
         data_base64: base64,
-        file_name: file.name,
+        file_name: file.name || "pasted-image.png",
       });
     };
     reader.readAsDataURL(file);
@@ -40,26 +47,39 @@ function fileToAttachment(file: File): Promise<Attachment> {
 
 export function PillApp() {
   const [input, setInput] = useState("");
-  const [answer, setAnswer] = useState("");
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<StoredMessage[]>([]);
+  const [streamingText, setStreamingText] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedLast, setCopiedLast] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [attachScreen, setAttachScreen] = useState(true);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
-  const [lastPrompt, setLastPrompt] = useState<string | null>(null);
 
   const activeReqRef = useRef<string | null>(null);
+  const streamingBufferRef = useRef("");
+  const historyOpenRef = useRef(false);
+  historyOpenRef.current = historyOpen;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const answerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    void orionIpc.getAppState().then(setAppState).catch(() => {});
+    void orionIpc
+      .getAppState()
+      .then((s) => {
+        setAppState(s);
+        applyTheme(s.theme);
+      })
+      .catch(() => {});
 
     let unlistenChunk: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
+    let unlistenPrefs: (() => void) | undefined;
 
     void onAiChunk((chunk) => {
       if (activeReqRef.current && chunk.request_id !== activeReqRef.current) {
@@ -68,13 +88,36 @@ export function PillApp() {
       if (chunk.error) {
         setError(chunk.error);
         setStreaming(false);
+        streamingBufferRef.current = "";
+        setStreamingText("");
         return;
       }
       if (chunk.delta) {
-        setAnswer((prev) => prev + chunk.delta);
+        streamingBufferRef.current += chunk.delta;
+        setStreamingText(streamingBufferRef.current);
       }
       if (chunk.done) {
+        const finalContent = streamingBufferRef.current;
+        streamingBufferRef.current = "";
+        setStreamingText("");
         setStreaming(false);
+        activeReqRef.current = null;
+        if (finalContent.trim().length > 0) {
+          setMessages((prev) =>
+            [
+              ...prev,
+              {
+                id: `assistant-${chunk.request_id}`,
+                conversation_id: chunk.conversation_id,
+                role: "assistant" as const,
+                content: finalContent,
+                attachment_names: [],
+                provider_id: null,
+                created_at_unix: Math.floor(Date.now() / 1000),
+              },
+            ].slice(-MAX_DOM_MESSAGES),
+          );
+        }
       }
     }).then((fn) => {
       unlistenChunk = fn;
@@ -98,9 +141,29 @@ export function PillApp() {
       unlistenStatus = fn;
     });
 
+    void onPreferencesUpdated((prefs) => {
+      applyTheme(prefs.theme);
+      setAppState((prev) =>
+        prev
+          ? {
+              ...prev,
+              theme: prefs.theme,
+              active_provider_id: prefs.active_provider_id,
+              shortcut: prefs.shortcut,
+            }
+          : prev,
+      );
+    }).then((fn) => {
+      unlistenPrefs = fn;
+    });
+
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
-        void orionIpc.hidePillWindow();
+        if (historyOpenRef.current) {
+          setHistoryOpen(false);
+        } else {
+          void orionIpc.hidePillWindow();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -109,28 +172,80 @@ export function PillApp() {
       window.removeEventListener("keydown", onKeyDown);
       unlistenChunk?.();
       unlistenStatus?.();
+      unlistenPrefs?.();
     };
   }, []);
 
   useEffect(() => {
-    if (streaming && answerRef.current) {
-      answerRef.current.scrollTop = answerRef.current.scrollHeight;
+    if (scrollRef.current && (streaming || messages.length > 0)) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [answer, streaming]);
+  }, [streamingText, messages.length, streaming]);
 
   // Dynamically resize the Pill window so transparent empty space never blocks clicks.
   useEffect(() => {
-    const hasPanel = Boolean(answer || error || streaming);
+    const hasPanel = Boolean(
+      historyOpen || messages.length > 0 || streamingText || error || streaming,
+    );
     const hasChips = attachments.length > 0;
-    const targetHeight = hasPanel ? 540 : hasChips ? 120 : 76;
+    const targetHeight = hasPanel ? 540 : hasChips ? 136 : 76;
     void orionIpc.setPillHeight(targetHeight);
-  }, [answer, error, streaming, attachments.length]);
+  }, [historyOpen, messages.length, streamingText, error, streaming, attachments.length]);
 
-  async function ingestFiles(fileList: FileList | null) {
-    if (!fileList || fileList.length === 0) return;
+  async function refreshConversations() {
+    try {
+      const list = await orionIpc.listConversations(25);
+      setConversations(list);
+    } catch {
+      // Non-fatal if DB empty/unavailable.
+    }
+  }
+
+  async function toggleHistory() {
+    const next = !historyOpen;
+    setHistoryOpen(next);
+    if (next) {
+      await refreshConversations();
+    }
+  }
+
+  async function selectConversation(id: string) {
+    setError(null);
+    setStreaming(false);
+    setStreamingText("");
+    streamingBufferRef.current = "";
+    activeReqRef.current = null;
+    try {
+      const rows = await orionIpc.getConversationMessages(id, MAX_DOM_MESSAGES);
+      setConversationId(id);
+      setMessages(rows);
+      setHistoryOpen(false);
+      inputRef.current?.focus();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function removeConversation(id: string) {
+    try {
+      await orionIpc.deleteConversation(id);
+      if (conversationId === id) {
+        setConversationId(null);
+        setMessages([]);
+      }
+      await refreshConversations();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function ingestFiles(fileList: FileList | File[] | null) {
+    if (!fileList) return;
+    const items = Array.from(fileList);
+    if (items.length === 0) return;
     setError(null);
     const added: Attachment[] = [];
-    for (const file of Array.from(fileList)) {
+    for (const file of items) {
       try {
         added.push(await fileToAttachment(file));
       } catch (err) {
@@ -139,6 +254,20 @@ export function PillApp() {
     }
     if (added.length > 0) {
       setAttachments((prev) => [...prev, ...added].slice(0, 4));
+    }
+  }
+
+  function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const files: File[] = [];
+    for (const item of Array.from(e.clipboardData.items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      e.preventDefault();
+      void ingestFiles(files);
     }
   }
 
@@ -164,19 +293,34 @@ export function PillApp() {
     if ((!trimmed && attachments.length === 0) || streaming) return;
 
     const promptText = trimmed || "Tolong jelaskan isi lampiran ini secara singkat.";
+    const sentAttachmentNames = attachments.map((a) => a.file_name ?? a.mime_type);
+    const optimisticUserMsg: StoredMessage = {
+      id: `user-${Date.now()}`,
+      conversation_id: conversationId ?? "pending",
+      role: "user",
+      content: promptText,
+      attachment_names: sentAttachmentNames,
+      provider_id: appState?.active_provider_id ?? null,
+      created_at_unix: Math.floor(Date.now() / 1000),
+    };
+
+    setHistoryOpen(false);
     setError(null);
-    setAnswer("");
-    setCopied(false);
-    setLastPrompt(promptText);
+    setCopiedLast(false);
+    streamingBufferRef.current = "";
+    setStreamingText("");
     setStreaming(true);
+    setMessages((prev) => [...prev, optimisticUserMsg].slice(-MAX_DOM_MESSAGES));
 
     try {
-      const reqId = await orionIpc.sendChatMessage({
+      const dispatch = await orionIpc.sendChatMessage({
         user_message: promptText,
+        conversation_id: conversationId,
         attach_screen_context: attachScreen,
         dropped_files: attachments,
       });
-      activeReqRef.current = reqId;
+      activeReqRef.current = dispatch.request_id;
+      setConversationId(dispatch.conversation_id);
       setInput("");
       setAttachments([]);
     } catch (err) {
@@ -194,27 +338,38 @@ export function PillApp() {
 
   async function handleStop() {
     activeReqRef.current = null;
+    streamingBufferRef.current = "";
+    setStreamingText("");
     setStreaming(false);
     await orionIpc.cancelActiveChat();
   }
 
-  async function handleCopy() {
-    if (!answer) return;
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
+
+  async function handleCopyLast() {
+    const text = streamingText || lastAssistant;
+    if (!text) return;
     try {
-      await navigator.clipboard.writeText(answer);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
+      await navigator.clipboard.writeText(text);
+      setCopiedLast(true);
+      window.setTimeout(() => setCopiedLast(false), 1400);
     } catch {
-      // Clipboard API may be blocked in rare environments.
+      // Ignore clipboard failures in restricted environments.
     }
   }
 
   function handleNewChat() {
+    if (streaming) {
+      void handleStop();
+    }
     activeReqRef.current = null;
-    setAnswer("");
+    streamingBufferRef.current = "";
+    setConversationId(null);
+    setMessages([]);
+    setStreamingText("");
     setError(null);
-    setLastPrompt(null);
     setAttachments([]);
+    setHistoryOpen(false);
     setStreaming(false);
     inputRef.current?.focus();
   }
@@ -228,6 +383,10 @@ export function PillApp() {
           ? "bg-[#0a84ff] animate-pulse scale-110 shadow-[0_0_12px_rgba(10,132,255,0.9)]"
           : "bg-gradient-to-br from-[#64b5ff] to-[#b388ff]";
 
+  const showPanel = Boolean(
+    historyOpen || messages.length > 0 || streamingText || error || streaming,
+  );
+
   return (
     <div
       className="flex flex-col gap-2 p-2 h-screen w-screen box-border"
@@ -237,7 +396,7 @@ export function PillApp() {
     >
       <form
         onSubmit={submitPrompt}
-        className={`orion-glass flex items-center gap-2.5 px-3.5 h-[54px] shrink-0 transition-all ${
+        className={`orion-glass flex items-center gap-2 px-3.5 h-[54px] shrink-0 transition-all ${
           dragging
             ? "ring-2 ring-[#0a84ff] shadow-[0_0_24px_rgba(10,132,255,0.45)]"
             : ""
@@ -254,7 +413,7 @@ export function PillApp() {
           onClick={() => setAttachScreen((v) => !v)}
           className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
             attachScreen
-              ? "border-[#0a84ff]/50 bg-[#0a84ff]/20 text-[#64b5ff]"
+              ? "border-[#0a84ff]/50 bg-[#0a84ff]/20 text-[#3898ff]"
               : "border-transparent text-[var(--orion-text-secondary)] hover:bg-white/10"
           }`}
           title={
@@ -276,10 +435,11 @@ export function PillApp() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           placeholder={
             dragging
-              ? "Lepaskan file di sini…"
-              : "Tanya Orion, atau geser file ke sini…"
+              ? "Lepaskan file/gambar di sini…"
+              : "Tanya Orion, geser file, atau paste screenshot…"
           }
           className="flex-1 bg-transparent outline-none resize-none text-[13.5px] leading-6 text-[var(--orion-text-primary)] placeholder:text-[var(--orion-text-secondary)]"
           autoFocus
@@ -289,13 +449,31 @@ export function PillApp() {
           ref={fileInputRef}
           type="file"
           multiple
-          accept="image/*,.pdf,.txt,.md,.rs,.ts,.tsx,.js,.json,.py"
+          accept="image/*,.pdf,.txt,.md,.rs,.ts,.tsx,.js,.jsx,.json,.toml,.yaml,.yml,.py,.css,.html,.sql,.csv,.sh,.ps1"
           className="hidden"
           onChange={(e) => {
             void ingestFiles(e.target.files);
             e.target.value = "";
           }}
         />
+
+        <button
+          type="button"
+          onClick={() => void toggleHistory()}
+          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+            historyOpen
+              ? "bg-[#0a84ff]/25 text-[#3898ff]"
+              : "text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10"
+          }`}
+          title="Riwayat chat lokal (SQLite)"
+          aria-label="Toggle history"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7v5l3 2" />
+          </svg>
+        </button>
 
         <button
           type="button"
@@ -314,7 +492,7 @@ export function PillApp() {
           onClick={() => void orionIpc.toggleVoiceListening()}
           className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
             appState?.voice_listening_enabled
-              ? "bg-[#0a84ff]/25 text-[#64b5ff]"
+              ? "bg-[#0a84ff]/25 text-[#3898ff]"
               : "text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10"
           }`}
           title="Voice Push-to-Talk (STT 4 bahasa di Tahap 5)"
@@ -353,75 +531,186 @@ export function PillApp() {
 
       {attachments.length > 0 && (
         <div className="flex flex-wrap gap-1.5 px-2">
-          {attachments.map((att, idx) => (
-            <span
-              key={`${att.file_name}-${idx}`}
-              className="orion-glass inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] text-[var(--orion-text-primary)]"
-            >
-              <span className="max-w-[160px] truncate">{att.file_name ?? att.mime_type}</span>
-              <button
-                type="button"
-                onClick={() =>
-                  setAttachments((prev) => prev.filter((_, i) => i !== idx))
-                }
-                className="text-[var(--orion-text-secondary)] hover:text-white leading-none"
-                aria-label="Hapus lampiran"
+          {attachments.map((att, idx) => {
+            const isImage = att.mime_type.startsWith("image/");
+            return (
+              <span
+                key={`${att.file_name}-${idx}`}
+                className="orion-glass inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] text-[var(--orion-text-primary)]"
               >
-                ×
-              </button>
-            </span>
-          ))}
+                {isImage && (
+                  <img
+                    src={`data:${att.mime_type};base64,${att.data_base64}`}
+                    alt={att.file_name ?? "preview"}
+                    className="w-6 h-6 rounded-md object-cover border border-white/15"
+                  />
+                )}
+                <span className="max-w-[150px] truncate">{att.file_name ?? att.mime_type}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                  className="text-[var(--orion-text-secondary)] hover:text-white leading-none px-0.5"
+                  aria-label="Hapus lampiran"
+                >
+                  ×
+                </button>
+              </span>
+            );
+          })}
         </div>
       )}
 
-      {(answer || error || streaming) && (
+      {showPanel && (
         <section
-          className="orion-glass flex flex-col overflow-hidden"
+          className="orion-glass flex flex-col overflow-hidden flex-1"
           style={{ borderRadius: "var(--radius-pill-expanded)", maxHeight: "460px" }}
         >
-          {lastPrompt && (
-            <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-white/10 text-[11px] text-[var(--orion-text-secondary)]">
-              <span className="truncate">{lastPrompt}</span>
-              <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] shrink-0">
-                {appState?.active_provider_id ?? "ai"}
-              </span>
+          {historyOpen ? (
+            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between px-1 pb-1 text-[11px] text-[var(--orion-text-secondary)]">
+                <span>Riwayat Lokal (SQLite — tanpa menyimpan gambar)</span>
+                <button
+                  type="button"
+                  onClick={handleNewChat}
+                  className="text-[#3898ff] hover:underline"
+                >
+                  + Chat Baru
+                </button>
+              </div>
+              {conversations.length === 0 ? (
+                <p className="text-xs text-[var(--orion-text-secondary)] px-1 py-4 text-center m-0">
+                  Belum ada riwayat percakapan.
+                </p>
+              ) : (
+                conversations.map((c) => (
+                  <div
+                    key={c.id}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-colors ${
+                      c.id === conversationId
+                        ? "border-[#0a84ff]/50 bg-[#0a84ff]/15"
+                        : "border-transparent hover:bg-white/8"
+                    }`}
+                    style={{
+                      background:
+                        c.id === conversationId ? undefined : "var(--orion-surface-subtle)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void selectConversation(c.id)}
+                      className="flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                    >
+                      <div className="text-[12.5px] font-medium truncate text-[var(--orion-text-primary)]">
+                        {c.title}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--orion-text-secondary)]">
+                        {c.message_count} pesan
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void removeConversation(c.id)}
+                      className="w-6 h-6 rounded-full text-[var(--orion-text-secondary)] hover:text-[#ff453a] hover:bg-white/10 transition-colors"
+                      title="Hapus percakapan"
+                      aria-label="Hapus percakapan"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          ) : (
+            <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-3">
+              {messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={
+                    msg.role === "user"
+                      ? "self-end max-w-[88%] px-3 py-2 rounded-2xl rounded-tr-sm text-[12.5px]"
+                      : "w-full"
+                  }
+                  style={
+                    msg.role === "user"
+                      ? { background: "var(--orion-surface-user)" }
+                      : undefined
+                  }
+                >
+                  {msg.role === "user" ? (
+                    <div className="flex flex-col gap-1 select-text">
+                      <span className="whitespace-pre-wrap">{msg.content}</span>
+                      {msg.attachment_names.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {msg.attachment_names.map((name, idx) => (
+                            <span
+                              key={`${name}-${idx}`}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-black/20 opacity-85"
+                            >
+                              📎 {name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <MarkdownView content={msg.content} />
+                  )}
+                </div>
+              ))}
+
+              {streaming && (
+                <div className="w-full">
+                  {streamingText ? (
+                    <MarkdownView content={streamingText} />
+                  ) : (
+                    <span className="text-xs text-[var(--orion-text-secondary)] animate-pulse">
+                      Orion sedang berpikir…
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {error && (
+                <div className="text-xs px-3 py-2 rounded-xl bg-[#ff453a]/15 border border-[#ff453a]/35 text-[#ff6961]">
+                  {error}
+                </div>
+              )}
             </div>
           )}
 
           <div
-            ref={answerRef}
-            className="flex-1 overflow-y-auto px-4 py-3 text-[13px] leading-relaxed select-text"
+            className="flex items-center justify-between px-3 py-2 border-t text-[11px]"
+            style={{ borderColor: "var(--orion-glass-border)" }}
           >
-            {error ? (
-              <p className="text-[#ff453a] m-0">{error}</p>
-            ) : (
-              <pre className="m-0 whitespace-pre-wrap font-[var(--orion-font-sans)]">
-                {answer || "Orion sedang berpikir…"}
-              </pre>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between px-3 py-2 border-t border-white/10 text-[11px]">
-            <button
-              type="button"
-              onClick={handleNewChat}
-              className="px-2.5 py-1 rounded-lg hover:bg-white/10 text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] transition-colors"
-            >
-              New Chat
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleNewChat}
+                className="px-2.5 py-1 rounded-lg hover:bg-white/10 text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] transition-colors"
+              >
+                New Chat
+              </button>
+              <span className="px-2 py-0.5 rounded-full text-[10px] text-[var(--orion-text-secondary)] bg-white/8">
+                {appState?.active_provider_id ?? "ai"}
+              </span>
+            </div>
             <div className="flex items-center gap-1.5">
-              {answer && (
+              {(streamingText || lastAssistant) && (
                 <button
                   type="button"
-                  onClick={() => void handleCopy()}
+                  onClick={() => void handleCopyLast()}
                   className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[var(--orion-text-primary)] transition-colors"
                 >
-                  {copied ? "Copied ✓" : "Copy"}
+                  {copiedLast ? "Copied ✓" : "Copy"}
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => void orionIpc.hidePillWindow()}
+                onClick={() =>
+                  historyOpen ? setHistoryOpen(false) : void orionIpc.hidePillWindow()
+                }
                 className="px-2 py-1 rounded-lg hover:bg-white/10 text-[var(--orion-text-secondary)] transition-colors"
               >
                 Esc

@@ -3,8 +3,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    build_http_client, drain_sse_data_lines, flush_sse_buffer, AiError, AiProvider, Attachment,
-    ChatRequest, ChatRole, ChunkCallback,
+    build_http_client, decode_text_attachment, drain_sse_data_lines, flush_sse_buffer, AiError,
+    AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
 };
 
 pub struct GeminiProvider {
@@ -27,6 +27,9 @@ impl GeminiProvider {
     }
 
     fn attachment_part(att: &Attachment) -> Value {
+        if let Some(text_block) = decode_text_attachment(att) {
+            return json!({ "text": text_block });
+        }
         json!({
             "inline_data": {
                 "mime_type": att.mime_type,

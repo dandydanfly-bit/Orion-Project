@@ -26,6 +26,8 @@ futures-util = "0.3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+base64 = "0.22"
 
 # Low-RAM & small binary release profile (docs/ARCHITECTURE.md)
 [profile.release]

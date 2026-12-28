@@ -4,8 +4,12 @@ pub mod openai_compat;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+const MAX_TEXT_ATTACHMENT_BYTES: usize = 120_000;
 
 use crate::state::{ProviderConfig, ProviderKind};
 
@@ -43,14 +47,6 @@ pub struct ChatRequest {
     pub screen_context: Option<Attachment>,
     pub dropped_files: Vec<Attachment>,
     pub history: Vec<ChatMessage>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AiChunkEvent {
-    pub request_id: String,
-    pub delta: String,
-    pub done: bool,
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Error)]
@@ -183,9 +179,75 @@ pub(crate) fn flush_sse_buffer(buffer: &mut Vec<u8>) -> Option<String> {
     drain_sse_data_lines(buffer).into_iter().next()
 }
 
+/// Returns true if an attachment represents a readable text/code file rather than binary media.
+pub(crate) fn is_text_attachment(att: &Attachment) -> bool {
+    let mime = att.mime_type.to_ascii_lowercase();
+    if mime.starts_with("text/")
+        || matches!(
+            mime.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/toml"
+                | "application/javascript"
+                | "application/typescript"
+                | "application/x-yaml"
+                | "application/sql"
+        )
+    {
+        return true;
+    }
+    if let Some(name) = &att.file_name {
+        let lower = name.to_ascii_lowercase();
+        const TEXT_EXTS: &[&str] = &[
+            ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".json", ".toml",
+            ".yaml", ".yml", ".md", ".txt", ".css", ".html", ".xml", ".sql", ".csv", ".sh",
+            ".ps1", ".c", ".cpp", ".h", ".hpp", ".java", ".go", ".ini", ".cfg", ".log",
+            ".gitignore",
+        ];
+        if TEXT_EXTS.iter().any(|ext| lower.ends_with(ext)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Decodes a text/code attachment into a fenced prompt block (capped at 120 KB to protect quotas).
+pub(crate) fn decode_text_attachment(att: &Attachment) -> Option<String> {
+    if !is_text_attachment(att) {
+        return None;
+    }
+    let decoded = BASE64_STANDARD.decode(att.data_base64.trim()).ok()?;
+    let truncated = decoded.len() > MAX_TEXT_ATTACHMENT_BYTES;
+    let slice = if truncated {
+        &decoded[..MAX_TEXT_ATTACHMENT_BYTES]
+    } else {
+        &decoded
+    };
+    let text = String::from_utf8_lossy(slice);
+    let label = att.file_name.as_deref().unwrap_or("attachment.txt");
+    let ext = label.rsplit('.').next().unwrap_or("txt");
+    let suffix = if truncated {
+        "\n... [dipotong pada 120 KB untuk menghemat token]"
+    } else {
+        ""
+    };
+    Some(format!("[File: {label}]\n```{ext}\n{text}{suffix}\n```"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AiChunkEvent {
+    pub request_id: String,
+    pub conversation_id: String,
+    pub delta: String,
+    pub done: bool,
+    pub error: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
-    use super::drain_sse_data_lines;
+    use super::{decode_text_attachment, drain_sse_data_lines, flush_sse_buffer, Attachment};
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine;
 
     #[test]
     fn handles_split_utf8_sse_chunks() {
@@ -197,5 +259,25 @@ mod tests {
         buf.extend_from_slice(&msg[mid..]);
         let events = drain_sse_data_lines(&mut buf);
         assert_eq!(events, vec!["{\"text\":\"你好 Orion\"}"]);
+    }
+
+    #[test]
+    fn flushes_trailing_sse_line_without_newline() {
+        let mut buf = b"data: {\"done\":true}".to_vec();
+        assert_eq!(flush_sse_buffer(&mut buf).as_deref(), Some("{\"done\":true}"));
+        assert!(flush_sse_buffer(&mut buf).is_none());
+    }
+
+    #[test]
+    fn decodes_code_attachment_to_fenced_text() {
+        let att = Attachment {
+            mime_type: "application/octet-stream".to_string(),
+            data_base64: BASE64_STANDARD.encode("fn main() { println!(\"hi\"); }"),
+            file_name: Some("main.rs".to_string()),
+        };
+        let decoded = decode_text_attachment(&att).expect("should decode .rs file");
+        assert!(decoded.contains("[File: main.rs]"));
+        assert!(decoded.contains("```rs"));
+        assert!(decoded.contains("fn main()"));
     }
 }

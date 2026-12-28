@@ -6,6 +6,8 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::storage::db::OrionDb;
+
 pub const EVENT_STATUS_CHANGED: &str = "orion://status-changed";
 pub const EVENT_AI_CHUNK: &str = "orion://ai-chunk";
 pub const EVENT_PREFERENCES_UPDATED: &str = "orion://preferences-updated";
@@ -249,6 +251,7 @@ pub struct AppStateSnapshot {
     pub active_provider_id: String,
     pub has_active_api_key: bool,
     pub shortcut: String,
+    pub shortcut_error: Option<String>,
     pub theme: ThemeMode,
 }
 
@@ -260,6 +263,7 @@ pub struct CoreState {
     pub snooze_until_unix: Option<u64>,
     pub allow_once_until_unix: Option<u64>,
     pub last_error: Option<String>,
+    pub shortcut_error: Option<String>,
     pub cursor_x: f64,
     pub cursor_y: f64,
     pub cursor_mode: CursorMode,
@@ -276,6 +280,7 @@ impl CoreState {
             snooze_until_unix: None,
             allow_once_until_unix: None,
             last_error: None,
+            shortcut_error: None,
             cursor_x: 160.0,
             cursor_y: 120.0,
             cursor_mode: CursorMode::Idle,
@@ -392,6 +397,7 @@ impl CoreState {
             active_provider_id: self.preferences.active_provider_id.clone(),
             has_active_api_key,
             shortcut: self.preferences.shortcut.clone(),
+            shortcut_error: self.shortcut_error.clone(),
             theme: self.preferences.theme,
         }
     }
@@ -401,15 +407,21 @@ impl CoreState {
 #[derive(Clone)]
 pub struct AppState {
     pub inner: Arc<RwLock<CoreState>>,
+    pub db: Arc<OrionDb>,
     pub last_screen_frame: Arc<Mutex<Option<ScreenFrame>>>,
     pub active_chat_abort: Arc<Mutex<Option<JoinHandle<()>>>>,
     pub active_request_id: Arc<RwLock<Option<String>>>,
 }
 
 impl AppState {
-    pub fn new(preferences: OrionPreferences, providers: Vec<ProviderConfig>) -> Self {
+    pub fn new(
+        preferences: OrionPreferences,
+        providers: Vec<ProviderConfig>,
+        db: Arc<OrionDb>,
+    ) -> Self {
         Self {
             inner: Arc::new(RwLock::new(CoreState::new(preferences, providers))),
+            db,
             last_screen_frame: Arc::new(Mutex::new(None)),
             active_chat_abort: Arc::new(Mutex::new(None)),
             active_request_id: Arc::new(RwLock::new(None)),

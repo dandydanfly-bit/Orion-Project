@@ -7,6 +7,7 @@ import {
   type ThemeMode,
   type VoiceMode,
 } from "../../lib/ipc";
+import { applyTheme } from "../../lib/theme";
 
 type TabId = "general" | "providers" | "screen_voice" | "privacy";
 
@@ -78,15 +79,20 @@ export function SettingsApp() {
   const [editModel, setEditModel] = useState("");
   const [editFastModel, setEditFastModel] = useState("");
   const [editBaseUrl, setEditBaseUrl] = useState("");
+  const [shortcutError, setShortcutError] = useState<string | null>(null);
+  const [confirmClearDb, setConfirmClearDb] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
 
   async function refreshAll() {
-    const [p, list] = await Promise.all([
+    const [p, list, snap] = await Promise.all([
       orionIpc.getPreferences(),
       orionIpc.listProviderConfigs(),
+      orionIpc.getAppState(),
     ]);
     setPrefs(p);
+    applyTheme(p.theme);
     setProviders(list);
+    setShortcutError(snap.shortcut_error ?? null);
     const active = list.find((item) => item.id === selectedId) ?? list[0];
     if (active) {
       setSelectedId(active.id);
@@ -118,6 +124,11 @@ export function SettingsApp() {
     try {
       const saved = await orionIpc.updatePreferences(next);
       setPrefs(saved);
+      applyTheme(saved.theme);
+      if (patch.shortcut) {
+        const snap = await orionIpc.getAppState();
+        setShortcutError(snap.shortcut_error ?? null);
+      }
       setNotice({ kind: "ok", text: "Pengaturan disimpan." });
     } catch (err) {
       setNotice({ kind: "err", text: String(err) });
@@ -330,6 +341,27 @@ export function SettingsApp() {
               </section>
 
               <section className="rounded-xl border border-white/10 bg-white/5 p-4 grid grid-cols-2 gap-3">
+                {shortcutError && (
+                  <div className="col-span-2 text-xs px-3 py-2 rounded-lg bg-[#ffd60a]/12 border border-[#ffd60a]/35 text-[#ffe680] flex flex-col gap-2">
+                    <span>⚠ {shortcutError}</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void savePrefs({ shortcut: "CommandOrControl+Space" })}
+                        className="px-2.5 py-1 rounded-md bg-white/12 hover:bg-white/20 text-white text-[11px]"
+                      >
+                        Pakai Ctrl + Space
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void savePrefs({ shortcut: "Alt+Shift+Space" })}
+                        className="px-2.5 py-1 rounded-md bg-white/12 hover:bg-white/20 text-white text-[11px]"
+                      >
+                        Pakai Alt + Shift + Space
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <label className="flex flex-col gap-1 text-xs">
                   <span className="text-[var(--orion-text-secondary)]">Global Shortcut Pill</span>
                   <select
@@ -692,6 +724,46 @@ export function SettingsApp() {
                   }
                   className="w-full accent-[#0a84ff]"
                 />
+              </section>
+
+              <section className="rounded-xl border border-[#ff453a]/25 bg-[#ff453a]/8 p-4 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium">Riwayat Chat Lokal (SQLite)</div>
+                  <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                    Hanya menyimpan teks &amp; nama file — tidak pernah menyimpan screenshot/gambar.
+                  </div>
+                </div>
+                {confirmClearDb ? (
+                  <div className="flex gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void orionIpc.clearChatHistory().then(() => {
+                          setConfirmClearDb(false);
+                          setNotice({ kind: "ok", text: "Semua riwayat chat lokal telah dihapus." });
+                        });
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#ff453a] text-white text-xs font-medium"
+                    >
+                      Ya, Hapus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearDb(false)}
+                      className="px-2.5 py-1.5 rounded-lg border border-white/15 text-xs"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearDb(true)}
+                    className="px-3 py-1.5 rounded-lg border border-[#ff453a]/40 text-[#ff8a84] hover:bg-[#ff453a]/15 text-xs shrink-0"
+                  >
+                    Hapus Riwayat
+                  </button>
+                )}
               </section>
             </div>
           )}

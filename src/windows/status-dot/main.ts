@@ -1,4 +1,10 @@
-import { onStatusChanged, orionIpc, type OrionStatus } from "../../lib/ipc";
+import {
+  onPreferencesUpdated,
+  onStatusChanged,
+  orionIpc,
+  type OrionStatus,
+} from "../../lib/ipc";
+import { applyTheme } from "../../lib/theme";
 
 const dotBtn = document.getElementById("dot-btn") as HTMLButtonElement | null;
 const dotCore = document.getElementById("dot-core") as HTMLSpanElement | null;
@@ -143,6 +149,7 @@ window.addEventListener("blur", () => {
 async function init() {
   try {
     const s = await orionIpc.getAppState();
+    applyTheme(s.theme);
     applyStatus(s.status, {
       error: s.last_error,
       cursorOn: s.ai_cursor_enabled,
@@ -152,6 +159,10 @@ async function init() {
   } catch {
     applyStatus("offline", { error: "Backend unavailable" });
   }
+
+  await onPreferencesUpdated((prefs) => {
+    applyTheme(prefs.theme);
+  });
 
   await onStatusChanged((event) => {
     applyStatus(event.status, {

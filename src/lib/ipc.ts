@@ -64,6 +64,7 @@ export interface AppStateSnapshot {
   active_provider_id: string;
   has_active_api_key: boolean;
   shortcut: string;
+  shortcut_error?: string | null;
   theme: ThemeMode;
 }
 
@@ -90,16 +91,41 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  created_at_unix: number;
+  updated_at_unix: number;
+  message_count: number;
+}
+
+export interface StoredMessage {
+  id: string;
+  conversation_id: string;
+  role: ChatRole;
+  content: string;
+  attachment_names: string[];
+  provider_id?: string | null;
+  created_at_unix: number;
+}
+
 export interface ChatRequestPayload {
   user_message: string;
+  conversation_id?: string | null;
   system_prompt?: string;
   attach_screen_context?: boolean;
   dropped_files?: Attachment[];
   history?: ChatMessage[];
 }
 
+export interface ChatDispatchResult {
+  request_id: string;
+  conversation_id: string;
+}
+
 export interface AiChunkEvent {
   request_id: string;
+  conversation_id: string;
   delta: string;
   done: boolean;
   error?: string | null;
@@ -171,8 +197,21 @@ export const orionIpc = {
   testProviderConnection: (providerId: string) =>
     invoke<string>("test_provider_connection", { providerId }),
 
+  listConversations: (limit?: number) =>
+    invoke<ConversationSummary[]>("list_conversations", { limit: limit ?? null }),
+  getConversationMessages: (conversationId: string, limit?: number) =>
+    invoke<StoredMessage[]>("get_conversation_messages", {
+      conversationId,
+      limit: limit ?? null,
+    }),
+  createConversation: (title?: string) =>
+    invoke<ConversationSummary>("create_conversation", { title: title ?? null }),
+  deleteConversation: (conversationId: string) =>
+    invoke<void>("delete_conversation", { conversationId }),
+  clearChatHistory: () => invoke<void>("clear_chat_history"),
+
   sendChatMessage: (payload: ChatRequestPayload) =>
-    invoke<string>("send_chat_message", { payload }),
+    invoke<ChatDispatchResult>("send_chat_message", { payload }),
   cancelActiveChat: () => invoke<void>("cancel_active_chat"),
 };
 

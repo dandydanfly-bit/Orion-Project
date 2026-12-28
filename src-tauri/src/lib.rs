@@ -6,7 +6,9 @@ pub mod screen;
 pub mod state;
 pub mod storage;
 
-use serde::Deserialize;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
@@ -18,7 +20,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use uuid::Uuid;
 
 use crate::ai::{
-    build_provider, AiChunkEvent, Attachment, ChatMessage, ChatRequest, DEFAULT_SYSTEM_PROMPT,
+    build_provider, AiChunkEvent, Attachment, ChatMessage, ChatRequest, ChatRole,
+    DEFAULT_SYSTEM_PROMPT,
 };
 use crate::state::{
     AppState, AppStateSnapshot, CoreState, CursorMode, CursorUpdateEvent, DotPosition,
@@ -26,6 +29,7 @@ use crate::state::{
     EVENT_PREFERENCES_UPDATED,
 };
 use crate::storage::config::{load_config, save_config, PersistedConfig};
+use crate::storage::db::{ConversationSummary, OrionDb, StoredMessage};
 use crate::storage::keychain;
 
 const HELLO_WINDOW: &str = "hello";
@@ -209,6 +213,7 @@ async fn update_preferences(
 
     if preferences.shortcut != old_shortcut {
         register_shortcut_safe(&app, &preferences.shortcut, Some(&old_shortcut))?;
+        state.inner.write().await.shortcut_error = None;
     }
 
     if preferences.auto_start != old_auto_start {
@@ -614,6 +619,8 @@ async fn test_provider_connection(
 pub struct ChatRequestPayload {
     pub user_message: String,
     #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
     pub system_prompt: Option<String>,
     #[serde(default)]
     pub attach_screen_context: Option<bool>,
@@ -623,12 +630,61 @@ pub struct ChatRequestPayload {
     pub history: Option<Vec<ChatMessage>>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ChatDispatchResult {
+    pub request_id: String,
+    pub conversation_id: String,
+}
+
+#[tauri::command]
+async fn list_conversations(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<ConversationSummary>, String> {
+    state.db.list_conversations(limit.unwrap_or(30))
+}
+
+#[tauri::command]
+async fn get_conversation_messages(
+    state: State<'_, AppState>,
+    conversation_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<StoredMessage>, String> {
+    state
+        .db
+        .get_messages(&conversation_id, limit.unwrap_or(60))
+}
+
+#[tauri::command]
+async fn create_conversation(
+    state: State<'_, AppState>,
+    title: Option<String>,
+) -> Result<ConversationSummary, String> {
+    state
+        .db
+        .create_conversation(title.as_deref().unwrap_or("Percakapan Baru"))
+}
+
+#[tauri::command]
+async fn delete_conversation(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<(), String> {
+    state.db.delete_conversation(&conversation_id)
+}
+
+#[tauri::command]
+async fn clear_chat_history(state: State<'_, AppState>) -> Result<(), String> {
+    state.cancel_active_chat().await;
+    state.db.clear_all()
+}
+
 #[tauri::command]
 async fn send_chat_message(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: ChatRequestPayload,
-) -> Result<String, String> {
+) -> Result<ChatDispatchResult, String> {
     let cfg = {
         let guard = state.inner.read().await;
         guard
@@ -647,10 +703,41 @@ async fn send_chat_message(
     // Cancel any previous in-flight generation cleanly.
     state.cancel_active_chat().await;
 
+    let dropped_files = payload.dropped_files.unwrap_or_default();
+    let attachment_names: Vec<String> = dropped_files
+        .iter()
+        .map(|att| {
+            att.file_name
+                .clone()
+                .unwrap_or_else(|| att.mime_type.clone())
+        })
+        .collect();
+
+    // Ensure SQLite conversation and load rolling context window (12 messages / ~6 turns)
+    // BEFORE inserting the current user message so it isn't duplicated in history.
+    let conversation_id = state
+        .db
+        .ensure_conversation(payload.conversation_id.as_deref(), &payload.user_message)?;
+    let rolling_history = match payload.history {
+        Some(explicit) => explicit,
+        None => state.db.get_recent_context(&conversation_id, 12)?,
+    };
+
+    // Privacy: persist only message text & attachment filenames, never image bytes.
+    state.db.append_message(
+        &conversation_id,
+        ChatRole::User,
+        &payload.user_message,
+        &attachment_names,
+        Some(&cfg.id),
+    )?;
+
     let request_id = Uuid::new_v4().to_string();
     *state.active_request_id.write().await = Some(request_id.clone());
 
     let req_id_for_task = request_id.clone();
+    let conv_id_for_task = conversation_id.clone();
+    let provider_id_for_task = cfg.id.clone();
     let app_for_task = app.clone();
     let state_for_task = state.inner().clone();
 
@@ -661,8 +748,8 @@ async fn send_chat_message(
         user_message: payload.user_message,
         // Screen context attachment pipeline connects in Tahap 4.
         screen_context: None,
-        dropped_files: payload.dropped_files.unwrap_or_default(),
-        history: payload.history.unwrap_or_default(),
+        dropped_files,
+        history: rolling_history,
     };
 
     state
@@ -672,6 +759,7 @@ async fn send_chat_message(
     let handle = tauri::async_runtime::spawn(async move {
         let app_chunk = app_for_task.clone();
         let req_chunk = req_id_for_task.clone();
+        let conv_chunk = conv_id_for_task.clone();
         let result = provider
             .stream_chat(
                 chat_req,
@@ -680,6 +768,7 @@ async fn send_chat_message(
                         EVENT_AI_CHUNK,
                         AiChunkEvent {
                             request_id: req_chunk.clone(),
+                            conversation_id: conv_chunk.clone(),
                             delta,
                             done: false,
                             error: None,
@@ -698,11 +787,21 @@ async fn send_chat_message(
         *state_for_task.active_request_id.write().await = None;
 
         match result {
-            Ok(_) => {
+            Ok(full_text) => {
+                if !full_text.trim().is_empty() {
+                    let _ = state_for_task.db.append_message(
+                        &conv_id_for_task,
+                        ChatRole::Assistant,
+                        &full_text,
+                        &[],
+                        Some(&provider_id_for_task),
+                    );
+                }
                 let _ = app_for_task.emit(
                     EVENT_AI_CHUNK,
                     AiChunkEvent {
                         request_id: req_id_for_task,
+                        conversation_id: conv_id_for_task,
                         delta: String::new(),
                         done: true,
                         error: None,
@@ -716,6 +815,7 @@ async fn send_chat_message(
                     EVENT_AI_CHUNK,
                     AiChunkEvent {
                         request_id: req_id_for_task,
+                        conversation_id: conv_id_for_task,
                         delta: String::new(),
                         done: true,
                         error: Some(msg.clone()),
@@ -729,7 +829,10 @@ async fn send_chat_message(
     });
 
     *state.active_chat_abort.lock().await = Some(handle);
-    Ok(request_id)
+    Ok(ChatDispatchResult {
+        request_id,
+        conversation_id,
+    })
 }
 
 #[tauri::command]
@@ -949,7 +1052,8 @@ pub fn run() {
             let shortcut = loaded.preferences.shortcut.clone();
             let cursor_enabled = loaded.preferences.ai_cursor_enabled;
 
-            let app_state = AppState::new(loaded.preferences, loaded.providers);
+            let db = Arc::new(OrionDb::open_for_app(app.handle()));
+            let app_state = AppState::new(loaded.preferences, loaded.providers, db);
             app.manage(app_state.clone());
 
             setup_tray(app.handle())?;
@@ -957,6 +1061,11 @@ pub fn run() {
             // Register global shortcut (default: `Alt+Space`).
             if let Err(err) = register_shortcut_safe(app.handle(), &shortcut, None) {
                 eprintln!("[Orion] {err}");
+                let inner = app_state.inner.clone();
+                let err_msg = err.clone();
+                tauri::async_runtime::spawn(async move {
+                    inner.write().await.shortcut_error = Some(err_msg);
+                });
             }
 
             position_status_dot_with_size(app.handle(), dot_pos, false);
@@ -998,6 +1107,11 @@ pub fn run() {
             get_masked_api_key,
             delete_api_key,
             test_provider_connection,
+            list_conversations,
+            get_conversation_messages,
+            create_conversation,
+            delete_conversation,
+            clear_chat_history,
             send_chat_message,
             cancel_active_chat,
         ])
