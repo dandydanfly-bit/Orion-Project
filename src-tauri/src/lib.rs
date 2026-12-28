@@ -464,6 +464,14 @@ fn hide_pill_window(app: AppHandle) {
 }
 
 #[tauri::command]
+fn set_pill_height(app: AppHandle, height: f64) {
+    if let Some(win) = app.get_webview_window(PILL_WINDOW) {
+        let clamped = height.clamp(76.0, 560.0);
+        let _ = win.set_size(LogicalSize::new(580.0, clamped));
+    }
+}
+
+#[tauri::command]
 fn open_settings_window(app: AppHandle) {
     open_settings_internal(&app);
 }
@@ -980,6 +988,7 @@ pub fn run() {
             close_hello_window,
             toggle_pill_window,
             hide_pill_window,
+            set_pill_height,
             open_settings_window,
             close_settings_window,
             list_provider_configs,

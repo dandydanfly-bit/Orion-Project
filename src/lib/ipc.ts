@@ -147,6 +147,7 @@ export const orionIpc = {
   closeHelloWindow: () => invoke<void>("close_hello_window"),
   togglePillWindow: () => invoke<void>("toggle_pill_window"),
   hidePillWindow: () => invoke<void>("hide_pill_window"),
+  setPillHeight: (height: number) => invoke<void>("set_pill_height", { height }),
   openSettingsWindow: () => invoke<void>("open_settings_window"),
   closeSettingsWindow: () => invoke<void>("close_settings_window"),
 

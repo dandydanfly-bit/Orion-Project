@@ -47,7 +47,7 @@
         "title": "Orion",
         "url": "src/windows/pill/index.html",
         "width": 580,
-        "height": 540,
+        "height": 76,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,

@@ -118,6 +118,14 @@ export function PillApp() {
     }
   }, [answer, streaming]);
 
+  // Dynamically resize the Pill window so transparent empty space never blocks clicks.
+  useEffect(() => {
+    const hasPanel = Boolean(answer || error || streaming);
+    const hasChips = attachments.length > 0;
+    const targetHeight = hasPanel ? 540 : hasChips ? 120 : 76;
+    void orionIpc.setPillHeight(targetHeight);
+  }, [answer, error, streaming, attachments.length]);
+
   async function ingestFiles(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     setError(null);
