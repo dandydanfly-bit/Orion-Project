@@ -1,0 +1,112 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dot-capsule {
+  width: 28px;
+  height: 16px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(28, 28, 30, 0.72);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  outline: none;
+}
+
+.dot-core {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #ffd60a;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.dot-core.standby {
+  background: #ffd60a;
+  box-shadow: 0 0 8px rgba(255, 214, 10, 0.65);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+.dot-core.capturing {
+  background: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 255, 255, 0.95);
+  animation: flash 300ms ease-out 1;
+}
+
+.dot-core.listening,
+.dot-core.thinking {
+  background: #0a84ff;
+  box-shadow: 0 0 10px rgba(10, 132, 255, 0.85);
+  animation: pulse 0.9s ease-in-out infinite;
+}
+
+.dot-core.offline {
+  background: #ff453a;
+  box-shadow: 0 0 8px rgba(255, 69, 58, 0.75);
+  animation: error-blink 3s ease-in-out infinite;
+}
+
+.dot-core.snooze,
+.dot-core.privacy_paused {
+  background: #636366;
+  box-shadow: none;
+  opacity: 0.75;
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes flash {
+  0% {
+    transform: scale(1.3);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    transform: scale(0.9);
+    opacity: 0.7;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 1;
+  }
+}
+
+@keyframes error-blink {
+  0%,
+  85%,
+  100% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 0.35;
+  }
+}

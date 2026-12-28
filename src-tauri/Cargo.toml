@@ -1,0 +1,36 @@
+[package]
+name = "orion"
+version = "0.1.0"
+description = "Orion — Personal OS-Level AI Companion"
+authors = ["Orion Contributors"]
+edition = "2021"
+
+[lib]
+name = "orion_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "macos-private-api"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+
+# Low-RAM & small binary release profile (docs/ARCHITECTURE.md)
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

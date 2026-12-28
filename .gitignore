@@ -1,0 +1,49 @@
+# Rust / Cargo
+/src-tauri/target/
+/src-tauri/gen/
+/target/
+**/*.rs.bk
+*.pdb
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Python (Optional Local STT/OCR Sidecar)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+
+# Local AI Models & Weights (jangan commit file model besar)
+models/
+*.bin
+*.gguf
+*.onnx
+
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo

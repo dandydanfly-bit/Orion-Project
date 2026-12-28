@@ -1,0 +1,183 @@
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+
+use super::{
+    build_http_client, drain_sse_data_lines, AiError, AiProvider, Attachment, ChatRequest,
+    ChatRole, ChunkCallback,
+};
+
+/// Unified adapter for OpenAI, Groq, OpenRouter, DeepSeek, Together, LM Studio, and Ollama (`/v1`).
+pub struct OpenAiCompatProvider {
+    id: String,
+    base_url: String,
+    model: String,
+    api_key: Option<String>,
+    client: reqwest::Client,
+}
+
+impl OpenAiCompatProvider {
+    pub fn new(id: String, base_url: String, model: String, api_key: Option<String>) -> Self {
+        Self {
+            id,
+            base_url: base_url.trim_end_matches('/').to_string(),
+            model,
+            api_key,
+            client: build_http_client(),
+        }
+    }
+
+    fn apply_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if let Some(key) = &self.api_key {
+            if !key.trim().is_empty() {
+                return builder.bearer_auth(key);
+            }
+        }
+        builder
+    }
+
+    fn push_attachment_part(parts: &mut Vec<Value>, att: &Attachment) {
+        if att.mime_type.starts_with("image/") {
+            let data_url = format!("data:{};base64,{}", att.mime_type, att.data_base64);
+            parts.push(json!({
+                "type": "image_url",
+                "image_url": { "url": data_url }
+            }));
+        } else {
+            let label = att.file_name.as_deref().unwrap_or("attachment");
+            parts.push(json!({
+                "type": "text",
+                "text": format!("[Lampiran {label} ({}) disertakan]", att.mime_type)
+            }));
+        }
+    }
+
+    fn build_payload(&self, req: &ChatRequest) -> Value {
+        let mut messages = Vec::new();
+        if !req.system_prompt.trim().is_empty() {
+            messages.push(json!({
+                "role": "system",
+                "content": req.system_prompt
+            }));
+        }
+
+        for msg in &req.history {
+            let role = match msg.role {
+                ChatRole::User => "user",
+                ChatRole::Assistant => "assistant",
+                ChatRole::System => "system",
+            };
+            messages.push(json!({
+                "role": role,
+                "content": msg.content
+            }));
+        }
+
+        let has_attachments = req.screen_context.is_some() || !req.dropped_files.is_empty();
+        if has_attachments {
+            let mut parts = Vec::new();
+            parts.push(json!({
+                "type": "text",
+                "text": req.user_message
+            }));
+            if let Some(screen) = &req.screen_context {
+                Self::push_attachment_part(&mut parts, screen);
+            }
+            for file in &req.dropped_files {
+                Self::push_attachment_part(&mut parts, file);
+            }
+            messages.push(json!({
+                "role": "user",
+                "content": parts
+            }));
+        } else {
+            messages.push(json!({
+                "role": "user",
+                "content": req.user_message
+            }));
+        }
+
+        json!({
+            "model": self.model,
+            "messages": messages,
+            "stream": true
+        })
+    }
+}
+
+#[async_trait]
+impl AiProvider for OpenAiCompatProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn test_connection(&self) -> Result<String, AiError> {
+        let url = format!("{}/models", self.base_url);
+        let res = self
+            .apply_auth(self.client.get(&url))
+            .send()
+            .await
+            .map_err(AiError::from_reqwest)?;
+
+        if !res.status().is_success() {
+            let status = res.status();
+            let body = res.text().await.unwrap_or_default();
+            return Err(AiError::from_status(status, body));
+        }
+
+        Ok(format!("Terhubung ke {} ({})", self.id, self.model))
+    }
+
+    async fn stream_chat(
+        &self,
+        req: ChatRequest,
+        on_chunk: ChunkCallback,
+    ) -> Result<String, AiError> {
+        let url = format!("{}/chat/completions", self.base_url);
+        let payload = self.build_payload(&req);
+
+        let res = self
+            .apply_auth(self.client.post(&url))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(AiError::from_reqwest)?;
+
+        if !res.status().is_success() {
+            let status = res.status();
+            let body = res.text().await.unwrap_or_default();
+            return Err(AiError::from_status(status, body));
+        }
+
+        let mut stream = res.bytes_stream();
+        let mut buffer: Vec<u8> = Vec::new();
+        let mut full_text = String::new();
+
+        while let Some(item) = stream.next().await {
+            let bytes = item.map_err(AiError::from_reqwest)?;
+            buffer.extend_from_slice(&bytes);
+
+            for data in drain_sse_data_lines(&mut buffer) {
+                if data == "[DONE]" {
+                    return Ok(full_text);
+                }
+                let parsed: Value = serde_json::from_str(&data)
+                    .map_err(|e| AiError::Parse(format!("OpenAI SSE JSON: {e}")))?;
+                if let Some(delta) = parsed
+                    .get("choices")
+                    .and_then(|c| c.get(0))
+                    .and_then(|c| c.get("delta"))
+                    .and_then(|d| d.get("content"))
+                    .and_then(|v| v.as_str())
+                {
+                    if !delta.is_empty() {
+                        full_text.push_str(delta);
+                        on_chunk(delta.to_string());
+                    }
+                }
+            }
+        }
+
+        Ok(full_text)
+    }
+}

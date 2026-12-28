@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+:root {
+  /* Dark Mode Default — Nyaman untuk Coding & Malam (UI_UX_SPEC.md) */
+  --orion-glass-bg: rgba(28, 28, 30, 0.72);
+  --orion-glass-border: rgba(255, 255, 255, 0.12);
+  --orion-text-primary: #f5f5f7;
+  --orion-text-secondary: #8e8e93;
+  --orion-accent: #0a84ff;
+  --orion-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+
+  /* Status Dot Colors */
+  --status-standby: #ffd60a;
+  --status-capturing: #ffffff;
+  --status-active: #0a84ff;
+  --status-error: #ff453a;
+  --status-paused: #636366;
+
+  /* Typography — Native OS Stack (0 KB download) */
+  --orion-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", "Inter", sans-serif;
+  --orion-font-mono: "SF Mono", "Cascadia Code", "JetBrains Mono", monospace;
+
+  /* Border Radius */
+  --radius-pill: 9999px;
+  --radius-pill-expanded: 20px;
+  --radius-popover: 14px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --orion-glass-bg: rgba(245, 245, 247, 0.78);
+    --orion-glass-border: rgba(0, 0, 0, 0.08);
+    --orion-text-primary: #1d1d1f;
+    --orion-text-secondary: #6e6e73;
+    --orion-accent: #007aff;
+    --orion-shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+  }
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--orion-text-primary);
+  font-family: var(--orion-font-sans);
+  overflow: hidden;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.orion-glass {
+  background: var(--orion-glass-bg);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--orion-glass-border);
+  box-shadow: var(--orion-shadow);
+}

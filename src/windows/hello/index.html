@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Orion — Welcome</title>
+    <link rel="stylesheet" href="./hello.css" />
+  </head>
+  <body>
+    <main class="hello-stage" id="stage">
+      <svg class="hello-wordmark" viewBox="0 0 360 110" fill="none" aria-label="hello">
+        <defs>
+          <linearGradient id="orion-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#f5f5f7" />
+            <stop offset="50%" stop-color="#64b5ff" />
+            <stop offset="100%" stop-color="#b388ff" />
+          </linearGradient>
+        </defs>
+        <text
+          x="50%"
+          y="74"
+          text-anchor="middle"
+          stroke="url(#orion-grad)"
+          stroke-width="2.2"
+          fill="transparent"
+          class="hello-stroke"
+        >
+          hello
+        </text>
+      </svg>
+      <p class="hello-sub">Orion is ready.</p>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
