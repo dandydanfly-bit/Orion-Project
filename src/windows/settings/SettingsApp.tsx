@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   orionIpc,
+  type DailyUsageRow,
   type DotPosition,
   type OrionPreferences,
   type ProviderConfig,
@@ -84,19 +85,22 @@ export function SettingsApp() {
   const [sensitiveAppsDraft, setSensitiveAppsDraft] = useState("");
   const [piiSample, setPiiSample] = useState("");
   const [piiPreview, setPiiPreview] = useState<string | null>(null);
+  const [usageRows, setUsageRows] = useState<DailyUsageRow[]>([]);
   const [notice, setNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
 
   async function refreshAll() {
-    const [p, list, snap] = await Promise.all([
+    const [p, list, snap, usage] = await Promise.all([
       orionIpc.getPreferences(),
       orionIpc.listProviderConfigs(),
       orionIpc.getAppState(),
+      orionIpc.getDailyUsage().catch(() => [] as DailyUsageRow[]),
     ]);
     setPrefs(p);
     setSensitiveAppsDraft(p.sensitive_apps.join(", "));
     applyTheme(p.theme);
     setProviders(list);
     setShortcutError(snap.shortcut_error ?? null);
+    setUsageRows(usage);
     const active = list.find((item) => item.id === selectedId) ?? list[0];
     if (active) {
       setSelectedId(active.id);
@@ -301,6 +305,12 @@ export function SettingsApp() {
                   onChange={(v) => void savePrefs({ show_hello_on_startup: v })}
                 />
                 <Toggle
+                  label="Double-tap Ctrl (Bebas Konflik Windows)"
+                  hint="Ketuk tombol Ctrl kiri/kanan 2x cepat untuk buka/tutup Pill — tidak mengganggu Ctrl+C/V/S."
+                  checked={prefs.double_ctrl_enabled}
+                  onChange={(v) => void savePrefs({ double_ctrl_enabled: v })}
+                />
+                <Toggle
                   label="AI Companion Cursor (2 Kursor di Layar)"
                   hint="Kursor multiplayer click-through bernama Orion berdampingan dengan mouse aslimu."
                   checked={prefs.ai_cursor_enabled}
@@ -495,6 +505,38 @@ export function SettingsApp() {
                 </div>
               </section>
 
+              <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 flex flex-col gap-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-[13px] font-medium">Pemakaian Hari Ini (Estimasi Kuota BYOK)</div>
+                  <button
+                    type="button"
+                    onClick={() => void orionIpc.getDailyUsage().then(setUsageRows)}
+                    className="text-[11px] text-[#64b5ff] hover:underline"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                {usageRows.length === 0 ? (
+                  <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                    Belum ada pemakaian API tercatat hari ini.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {usageRows.map((row) => (
+                      <div
+                        key={row.provider_id}
+                        className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-lg bg-black/25"
+                      >
+                        <span className="font-medium uppercase text-[11px]">{row.provider_id}</span>
+                        <span className="text-[var(--orion-text-secondary)] font-mono text-[11px]">
+                          {row.request_count} req · ~{row.est_total_tokens.toLocaleString()} tok
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
               {currentProvider && (
                 <section className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/5 p-4">
                   <div className="grid grid-cols-2 gap-3">
@@ -612,9 +654,15 @@ export function SettingsApp() {
                 />
                 <Toggle
                   label="Voice Listening"
-                  hint="Aktifkan kontrol suara multibahasa (modul cpal + STT di Tahap 5)."
+                  hint="Aktifkan kontrol suara multibahasa (modul cpal + STT di Pill)."
                   checked={prefs.voice_listening_enabled}
                   onChange={(v) => void savePrefs({ voice_listening_enabled: v })}
+                />
+                <Toggle
+                  label="Bacakan Jawaban Otomatis (TTS)"
+                  hint="Gunakan suara bawaan OS (ID/EN/ZH/TL) untuk membaca balasan Orion secara otomatis."
+                  checked={prefs.auto_speak_tts}
+                  onChange={(v) => void savePrefs({ auto_speak_tts: v })}
                 />
               </section>
 

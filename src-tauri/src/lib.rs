@@ -1,11 +1,13 @@
 pub mod ai;
 pub mod audio;
+pub mod hotkey;
 pub mod privacy;
 pub mod proactive;
 pub mod screen;
 pub mod state;
 pub mod storage;
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -35,7 +37,7 @@ use crate::state::{
     EVENT_AI_CHUNK, EVENT_PILL_PREFILL, EVENT_PREFERENCES_UPDATED, EVENT_VOICE_TRANSCRIPT,
 };
 use crate::storage::config::{load_config, save_config, PersistedConfig};
-use crate::storage::db::{ConversationSummary, OrionDb, StoredMessage};
+use crate::storage::db::{ConversationSummary, DailyUsageRow, OrionDb, StoredMessage};
 use crate::storage::keychain;
 
 const HELLO_WINDOW: &str = "hello";
@@ -185,6 +187,16 @@ fn toggle_pill_internal(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn apply_native_glass(win: &tauri::WebviewWindow) {
+    // Native Acrylic only on clean rectangular windows (Settings & Onboarding)
+    // so rounded Pill/Toast/Cursor transparent corners stay crisp without box artifacts.
+    let _ = window_vibrancy::apply_acrylic(win, Some((24, 24, 28, 125)));
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_native_glass(_win: &tauri::WebviewWindow) {}
+
 fn open_settings_internal(app: &AppHandle) {
     if let Some(existing) = app.get_webview_window(SETTINGS_WINDOW) {
         let _ = existing.show();
@@ -192,7 +204,7 @@ fn open_settings_internal(app: &AppHandle) {
         return;
     }
 
-    let _ = WebviewWindowBuilder::new(
+    if let Ok(win) = WebviewWindowBuilder::new(
         app,
         SETTINGS_WINDOW,
         WebviewUrl::App("src/windows/settings/index.html".into()),
@@ -203,7 +215,10 @@ fn open_settings_internal(app: &AppHandle) {
     .resizable(false)
     .transparent(true)
     .decorations(false)
-    .build();
+    .build()
+    {
+        apply_native_glass(&win);
+    }
 }
 
 fn open_onboarding_internal(app: &AppHandle) {
@@ -213,7 +228,7 @@ fn open_onboarding_internal(app: &AppHandle) {
         return;
     }
 
-    let _ = WebviewWindowBuilder::new(
+    if let Ok(win) = WebviewWindowBuilder::new(
         app,
         ONBOARDING_WINDOW,
         WebviewUrl::App("src/windows/onboarding/index.html".into()),
@@ -224,7 +239,10 @@ fn open_onboarding_internal(app: &AppHandle) {
     .resizable(false)
     .transparent(true)
     .decorations(false)
-    .build();
+    .build()
+    {
+        apply_native_glass(&win);
+    }
 }
 
 fn register_shortcut_safe(
@@ -293,6 +311,9 @@ async fn update_preferences(
     }
 
     let dot_pos = preferences.dot_position;
+    state
+        .double_ctrl_flag
+        .store(preferences.double_ctrl_enabled, Ordering::Relaxed);
     let cursor_visible = {
         let mut guard = state.inner.write().await;
         guard.preferences = preferences.clone();
@@ -934,6 +955,11 @@ async fn delete_conversation(
 }
 
 #[tauri::command]
+async fn get_daily_usage(state: State<'_, AppState>) -> Result<Vec<DailyUsageRow>, String> {
+    state.db.get_today_usage()
+}
+
+#[tauri::command]
 async fn clear_chat_history(state: State<'_, AppState>) -> Result<(), String> {
     state.cancel_active_chat().await;
     state.db.clear_all()
@@ -1064,6 +1090,10 @@ async fn send_chat_message(
         .set_activity(&app, Some(OrionStatus::Thinking), None)
         .await;
 
+    let est_input_chars = chat_req.user_message.len()
+        + chat_req.system_prompt.len()
+        + chat_req.history.iter().map(|m| m.content.len()).sum::<usize>();
+
     let handle = tauri::async_runtime::spawn(async move {
         let app_chunk = app_for_task.clone();
         let req_chunk = req_id_for_task.clone();
@@ -1095,6 +1125,9 @@ async fn send_chat_message(
 
         match result {
             Ok(full_text) => {
+                let _ = state_for_task
+                    .db
+                    .record_usage(&provider_id_for_task, est_input_chars, full_text.len());
                 if !full_text.trim().is_empty() {
                     let _ = state_for_task.db.append_message(
                         &conv_id_for_task,
@@ -1393,6 +1426,12 @@ pub fn run() {
                 }
             }
 
+            // Register low-level Double-tap Ctrl listener (conflict-free with Alt+Space!).
+            let app_for_hook = app.handle().clone();
+            hotkey::spawn_double_ctrl_listener(app_state.double_ctrl_flag.clone(), move || {
+                toggle_pill_internal(&app_for_hook);
+            });
+
             // Background engines: timer expiry, Smart Screen Awareness (`xcap`), Proactive Pair-Mode + Recovery.
             spawn_timer_watcher(app.handle().clone(), app_state.clone());
             spawn_screen_watcher(app.handle().clone(), app_state.clone());
@@ -1442,6 +1481,7 @@ pub fn run() {
             create_conversation,
             delete_conversation,
             clear_chat_history,
+            get_daily_usage,
             send_chat_message,
             cancel_active_chat,
         ])

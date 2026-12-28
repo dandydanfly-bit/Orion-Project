@@ -20,6 +20,7 @@ import {
 } from "../../lib/ipc";
 import { applyTheme } from "../../lib/theme";
 import { MarkdownView } from "./MarkdownView";
+import { speakText, stopSpeaking } from "./tts";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB safety cap per dropped file
 const MAX_DOM_MESSAGES = 16; // RAM-first cap honoring ARCHITECTURE.md §4
@@ -61,12 +62,14 @@ export function PillApp() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
 
   const activeReqRef = useRef<string | null>(null);
   const streamingBufferRef = useRef("");
   const historyOpenRef = useRef(false);
   historyOpenRef.current = historyOpen;
+  const autoSpeakRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -77,6 +80,13 @@ export function PillApp() {
       .then((s) => {
         setAppState(s);
         applyTheme(s.theme);
+      })
+      .catch(() => {});
+
+    void orionIpc
+      .getPreferences()
+      .then((p) => {
+        autoSpeakRef.current = p.auto_speak_tts;
       })
       .catch(() => {});
 
@@ -121,6 +131,11 @@ export function PillApp() {
               },
             ].slice(-MAX_DOM_MESSAGES),
           );
+          if (autoSpeakRef.current) {
+            setSpeaking(true);
+            const ok = speakText(finalContent, () => setSpeaking(false));
+            if (!ok) setSpeaking(false);
+          }
         }
       }
     }).then((fn) => {
@@ -147,6 +162,7 @@ export function PillApp() {
 
     void onPreferencesUpdated((prefs) => {
       applyTheme(prefs.theme);
+      autoSpeakRef.current = prefs.auto_speak_tts;
       setAppState((prev) =>
         prev
           ? {
@@ -399,7 +415,22 @@ export function PillApp() {
     }
   }
 
+  function handleSpeakToggle() {
+    if (speaking) {
+      stopSpeaking();
+      setSpeaking(false);
+      return;
+    }
+    const text = streamingText || lastAssistant;
+    if (!text) return;
+    setSpeaking(true);
+    const ok = speakText(text, () => setSpeaking(false));
+    if (!ok) setSpeaking(false);
+  }
+
   function handleNewChat() {
+    stopSpeaking();
+    setSpeaking(false);
     if (streaming) {
       void handleStop();
     }
@@ -748,13 +779,27 @@ export function PillApp() {
             </div>
             <div className="flex items-center gap-1.5">
               {(streamingText || lastAssistant) && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyLast()}
-                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[var(--orion-text-primary)] transition-colors"
-                >
-                  {copiedLast ? "Copied ✓" : "Copy"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSpeakToggle}
+                    className={`px-2 py-1 rounded-lg transition-colors ${
+                      speaking
+                        ? "bg-[#0a84ff]/30 text-[#64b5ff]"
+                        : "bg-white/10 hover:bg-white/15 text-[var(--orion-text-primary)]"
+                    }`}
+                    title={speaking ? "Stop suara" : "Bacakan jawaban (TTS 4 bahasa)"}
+                  >
+                    {speaking ? "Stop 🔊" : "🔊"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyLast()}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[var(--orion-text-primary)] transition-colors"
+                  >
+                    {copiedLast ? "Copied ✓" : "Copy"}
+                  </button>
+                </>
               )}
               <button
                 type="button"

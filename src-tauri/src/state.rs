@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -156,6 +157,10 @@ pub struct OrionPreferences {
     pub redact_emails: bool,
     #[serde(default)]
     pub sensitive_apps: Vec<String>,
+    #[serde(default = "default_true")]
+    pub double_ctrl_enabled: bool,
+    #[serde(default)]
+    pub auto_speak_tts: bool,
 }
 
 impl Default for OrionPreferences {
@@ -185,6 +190,8 @@ impl Default for OrionPreferences {
             has_completed_onboarding: false,
             redact_emails: false,
             sensitive_apps: Vec::new(),
+            double_ctrl_enabled: true,
+            auto_speak_tts: false,
         }
     }
 }
@@ -447,6 +454,7 @@ pub struct AppState {
     pub inner: Arc<RwLock<CoreState>>,
     pub db: Arc<OrionDb>,
     pub audio: Arc<AudioRecorder>,
+    pub double_ctrl_flag: Arc<AtomicBool>,
     pub proactive: Arc<Mutex<ProactiveEngine>>,
     pub last_screen_frame: Arc<Mutex<Option<ScreenFrame>>>,
     pub active_chat_abort: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -459,10 +467,12 @@ impl AppState {
         providers: Vec<ProviderConfig>,
         db: Arc<OrionDb>,
     ) -> Self {
+        let double_ctrl_flag = Arc::new(AtomicBool::new(preferences.double_ctrl_enabled));
         Self {
             inner: Arc::new(RwLock::new(CoreState::new(preferences, providers))),
             db,
             audio: Arc::new(AudioRecorder::new()),
+            double_ctrl_flag,
             proactive: Arc::new(Mutex::new(ProactiveEngine::default())),
             last_screen_frame: Arc::new(Mutex::new(None)),
             active_chat_abort: Arc::new(Mutex::new(None)),

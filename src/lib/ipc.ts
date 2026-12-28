@@ -52,6 +52,8 @@ export interface OrionPreferences {
   has_completed_onboarding: boolean;
   redact_emails: boolean;
   sensitive_apps: string[];
+  double_ctrl_enabled: boolean;
+  auto_speak_tts: boolean;
 }
 
 export interface AppStateSnapshot {
@@ -124,6 +126,15 @@ export interface StoredMessage {
   attachment_names: string[];
   provider_id?: string | null;
   created_at_unix: number;
+}
+
+export interface DailyUsageRow {
+  date_key: string;
+  provider_id: string;
+  request_count: number;
+  est_input_chars: number;
+  est_output_chars: number;
+  est_total_tokens: number;
 }
 
 export interface ChatRequestPayload {
@@ -245,6 +256,7 @@ export const orionIpc = {
   deleteConversation: (conversationId: string) =>
     invoke<void>("delete_conversation", { conversationId }),
   clearChatHistory: () => invoke<void>("clear_chat_history"),
+  getDailyUsage: () => invoke<DailyUsageRow[]>("get_daily_usage"),
 
   sendChatMessage: (payload: ChatRequestPayload) =>
     invoke<ChatDispatchResult>("send_chat_message", { payload }),

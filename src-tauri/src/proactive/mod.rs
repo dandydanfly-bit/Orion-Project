@@ -114,6 +114,74 @@ impl ProactiveEngine {
     }
 }
 
+/// Optional Dual-Model Routing helper: asks the configured Fast Watcher provider for a crisp
+/// 1-sentence proactive message (6s timeout, PII-redacted for cloud APIs).
+/// Falls back cleanly to the heuristic message on timeout, missing key, or offline errors.
+async fn refine_offer_with_fast_model(
+    state: &AppState,
+    win: &ActiveWindowInfo,
+    fallback_offer: ProactiveOfferEvent,
+) -> ProactiveOfferEvent {
+    let (cfg_opt, privacy_on, redact_emails) = {
+        let guard = state.inner.read().await;
+        (
+            guard.fast_provider().cloned(),
+            guard.preferences.auto_privacy_protect,
+            guard.preferences.redact_emails,
+        )
+    };
+    let Some(cfg) = cfg_opt else {
+        return fallback_offer;
+    };
+
+    let api_key = if cfg.requires_api_key() {
+        match crate::storage::keychain::load_api_key(&cfg.id) {
+            Ok(Some(k)) => Some(k),
+            _ => return fallback_offer,
+        }
+    } else {
+        None
+    };
+
+    let Ok(provider) = crate::ai::build_fast_provider(&cfg, api_key) else {
+        return fallback_offer;
+    };
+
+    let raw_prompt = format!(
+        "Pengguna sudah >60 detik di jendela '{}' ({}). Tulis TEPAT 1 kalimat ramah (<110 karakter) dalam Bahasa Indonesia untuk menawarkan bantuan tanpa mengganggu.",
+        win.title, win.app_name
+    );
+    let safe_prompt = if privacy_on && !cfg.is_local() {
+        crate::privacy::redact_pii(&raw_prompt, redact_emails).redacted_text
+    } else {
+        raw_prompt
+    };
+
+    let req = crate::ai::ChatRequest {
+        system_prompt: "Kamu Orion. Balas hanya 1 kalimat pendek, tanpa markdown.".to_string(),
+        user_message: safe_prompt.clone(),
+        screen_context: None,
+        dropped_files: Vec::new(),
+        history: Vec::new(),
+    };
+
+    let call = provider.stream_chat(req, Box::new(|_| {}));
+    match tokio::time::timeout(Duration::from_secs(6), call).await {
+        Ok(Ok(reply)) => {
+            let trimmed = reply.trim().replace('\n', " ");
+            let _ = state.db.record_usage(&cfg.id, safe_prompt.len(), trimmed.len());
+            if !trimmed.is_empty() && trimmed.chars().count() <= 140 {
+                return ProactiveOfferEvent {
+                    message: trimmed,
+                    ..fallback_offer
+                };
+            }
+            fallback_offer
+        }
+        _ => fallback_offer,
+    }
+}
+
 /// Spawns lightweight proactive context watcher + offline auto-reconnect probe (`NFR-06`).
 pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
     tauri::async_runtime::spawn(async move {
@@ -170,7 +238,8 @@ pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
                     let mut engine = state.proactive.lock().await;
                     engine.evaluate(&win, CoreState::now_unix(), cooldown_mins, snoozed, privacy_paused)
                 };
-                if let Some(offer) = offer {
+                if let Some(heuristic_offer) = offer {
+                    let offer = refine_offer_with_fast_model(&state, &win, heuristic_offer).await;
                     let _ = app.emit(EVENT_PROACTIVE_OFFER, &offer);
                     if show_cursor {
                         {
