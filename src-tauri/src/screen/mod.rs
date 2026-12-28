@@ -1,2 +1,5 @@
-//! Smart Screen Awareness module (`xcap`, pixel diff, smart debounce).
-//! Scheduled for Tahap 4 (`v0.2`).
+pub mod watcher;
+
+pub use watcher::{
+    capture_clean_frame_now, compute_pixel_diff, downscale_and_encode_jpeg, spawn_screen_watcher,
+};

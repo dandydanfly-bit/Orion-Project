@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Orion Suggestion</title>
+    <link rel="stylesheet" href="./toast.css" />
+  </head>
+  <body>
+    <article class="toast-card" role="status" aria-live="polite">
+      <div class="toast-head">
+        <span class="toast-orb"></span>
+        <strong id="toast-title" class="toast-title">Butuh bantuan bareng?</strong>
+        <button id="btn-close" class="toast-close" type="button" aria-label="Tutup">×</button>
+      </div>
+      <p id="toast-msg" class="toast-msg">
+        Ada kendala yang tampak berulang. Mau dibahas bareng?
+      </p>
+      <div class="toast-actions">
+        <button id="btn-accept" class="toast-btn primary" type="button">Bahas di Pill</button>
+        <button id="btn-snooze" class="toast-btn ghost" type="button">Snooze 30m</button>
+      </div>
+    </article>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

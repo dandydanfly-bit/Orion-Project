@@ -21,13 +21,19 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 async-trait = "0.1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "multipart"] }
 futures-util = "0.3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 base64 = "0.22"
+regex = "1"
+xcap = "0.11"
+active-win-pos-rs = "0.11"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+cpal = "0.15"
+hound = "3.5"
 
 # Low-RAM & small binary release profile (docs/ARCHITECTURE.md)
 [profile.release]

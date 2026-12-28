@@ -49,6 +49,9 @@ export interface OrionPreferences {
   fast_provider_id?: string | null;
   ai_cursor_enabled: boolean;
   cursor_color: string;
+  has_completed_onboarding: boolean;
+  redact_emails: boolean;
+  sensitive_apps: string[];
 }
 
 export interface AppStateSnapshot {
@@ -66,6 +69,7 @@ export interface AppStateSnapshot {
   shortcut: string;
   shortcut_error?: string | null;
   theme: ThemeMode;
+  has_completed_onboarding: boolean;
 }
 
 export interface CursorUpdateEvent {
@@ -76,6 +80,19 @@ export interface CursorUpdateEvent {
   hint?: string | null;
   color?: string | null;
   visible: boolean;
+}
+
+export interface ProactiveOfferEvent {
+  title: string;
+  message: string;
+  context_prompt: string;
+  window_title: string;
+}
+
+export interface RedactionReport {
+  redacted_text: string;
+  total_redactions: number;
+  categories: string[];
 }
 
 export interface Attachment {
@@ -147,6 +164,9 @@ export const ORION_EVENTS = {
   AI_CHUNK: "orion://ai-chunk",
   PREFERENCES_UPDATED: "orion://preferences-updated",
   CURSOR_UPDATE: "orion://cursor-update",
+  PROACTIVE_OFFER: "orion://proactive-offer",
+  PILL_PREFILL: "orion://pill-prefill",
+  VOICE_TRANSCRIPT: "orion://voice-transcript",
 } as const;
 
 export const orionIpc = {
@@ -171,11 +191,27 @@ export const orionIpc = {
     invoke<AppStateSnapshot>("allow_screen_temporarily", { minutes }),
 
   closeHelloWindow: () => invoke<void>("close_hello_window"),
+  openOnboardingWindow: () => invoke<void>("open_onboarding_window"),
+  closeOnboardingWindow: () => invoke<void>("close_onboarding_window"),
+  completeOnboarding: () => invoke<void>("complete_onboarding"),
+
   togglePillWindow: () => invoke<void>("toggle_pill_window"),
   hidePillWindow: () => invoke<void>("hide_pill_window"),
   setPillHeight: (height: number) => invoke<void>("set_pill_height", { height }),
   openSettingsWindow: () => invoke<void>("open_settings_window"),
   closeSettingsWindow: () => invoke<void>("close_settings_window"),
+
+  startVoiceRecording: () => invoke<void>("start_voice_recording"),
+  cancelVoiceRecording: () => invoke<void>("cancel_voice_recording"),
+  stopVoiceRecordingAndTranscribe: () =>
+    invoke<string>("stop_voice_recording_and_transcribe"),
+
+  dismissProactiveToast: () => invoke<void>("dismiss_proactive_toast"),
+  acceptProactiveOffer: (contextPrompt: string) =>
+    invoke<void>("accept_proactive_offer", { contextPrompt }),
+  triggerTestProactiveToast: () => invoke<void>("trigger_test_proactive_toast"),
+  previewPiiRedaction: (text: string) =>
+    invoke<RedactionReport>("preview_pii_redaction", { text }),
 
   listProviderConfigs: () => invoke<ProviderConfig[]>("list_provider_configs"),
   saveProviderConfig: (config: {
@@ -235,4 +271,14 @@ export function onPreferencesUpdated(
   handler: (prefs: OrionPreferences) => void,
 ): Promise<UnlistenFn> {
   return listen<OrionPreferences>(ORION_EVENTS.PREFERENCES_UPDATED, (e) => handler(e.payload));
+}
+
+export function onProactiveOffer(
+  handler: (offer: ProactiveOfferEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ProactiveOfferEvent>(ORION_EVENTS.PROACTIVE_OFFER, (e) => handler(e.payload));
+}
+
+export function onPillPrefill(handler: (prompt: string) => void): Promise<UnlistenFn> {
+  return listen<string>(ORION_EVENTS.PILL_PREFILL, (e) => handler(e.payload));
 }

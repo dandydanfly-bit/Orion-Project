@@ -1,2 +1,230 @@
-//! Proactive Pair-Mode & anti-Clippy cooldown state machine.
-//! Scheduled for Tahap 5 (`v0.3`).
+//! Proactive Pair-Mode Engine & Anti-Clippy Cooldown State Machine (`docs/PRD.md` FR-06).
+//! Gently detects error/stuck contexts without stealing focus and enforces strict cooldowns.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use crate::privacy::ActiveWindowInfo;
+use crate::state::{AppState, CoreState, CursorMode};
+
+pub const EVENT_PROACTIVE_OFFER: &str = "orion://proactive-offer";
+const DWELL_TRIGGER_SECS: u64 = 60;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProactiveOfferEvent {
+    pub title: String,
+    pub message: String,
+    pub context_prompt: String,
+    pub window_title: String,
+}
+
+#[derive(Debug, Default)]
+pub struct ProactiveEngine {
+    tracked_window_key: Option<String>,
+    dwell_since_unix: u64,
+    last_offer_unix: Option<u64>,
+    dismissed_key: Option<String>,
+}
+
+const ERROR_KEYWORDS: &[&str] = &[
+    "error",
+    "exception",
+    "traceback",
+    "syntaxerror",
+    "typeerror",
+    "cannot borrow",
+    "failed",
+    "panic",
+    "merge conflict",
+    "404",
+    "500 internal",
+    "stack overflow",
+    "unresolved",
+    "undefined",
+];
+
+fn contains_error_signal(title: &str) -> Option<&'static str> {
+    let lower = title.to_ascii_lowercase();
+    ERROR_KEYWORDS.iter().copied().find(|kw| lower.contains(kw))
+}
+
+impl ProactiveEngine {
+    pub fn record_dismiss(&mut self, now_unix: u64) {
+        self.last_offer_unix = Some(now_unix);
+        self.dismissed_key = self.tracked_window_key.clone();
+    }
+
+    pub fn evaluate(
+        &mut self,
+        win: &ActiveWindowInfo,
+        now_unix: u64,
+        cooldown_mins: u64,
+        snoozed: bool,
+        privacy_paused: bool,
+    ) -> Option<ProactiveOfferEvent> {
+        if snoozed || privacy_paused {
+            return None;
+        }
+
+        let Some(matched_kw) = contains_error_signal(&win.title) else {
+            self.tracked_window_key = None;
+            self.dwell_since_unix = 0;
+            return None;
+        };
+
+        let key = format!("{}::{}", win.app_name, win.title);
+        if self.tracked_window_key.as_deref() != Some(&key) {
+            self.tracked_window_key = Some(key);
+            self.dwell_since_unix = now_unix;
+            return None;
+        }
+
+        // Wait until user dwells on the same error context for > 60 seconds.
+        if now_unix.saturating_sub(self.dwell_since_unix) < DWELL_TRIGGER_SECS {
+            return None;
+        }
+
+        // Anti-Clippy cooldown after any previous offer/dismiss.
+        let cooldown_secs = cooldown_mins.max(5).saturating_mul(60);
+        if let Some(last) = self.last_offer_unix {
+            if now_unix.saturating_sub(last) < cooldown_secs {
+                return None;
+            }
+        }
+        if self.dismissed_key.as_deref() == self.tracked_window_key.as_deref() {
+            return None;
+        }
+
+        self.last_offer_unix = Some(now_unix);
+
+        let short_title: String = win.title.chars().take(68).collect();
+        Some(ProactiveOfferEvent {
+            title: "Butuh bantuan bareng?".to_string(),
+            message: format!(
+                "Sepertinya ada konteks '{matched_kw}' di \"{short_title}\". Mau dibahas bareng?"
+            ),
+            context_prompt: format!(
+                "Aku sedang berada di jendela '{}' ({}) yang tampaknya ada error/kendala '{}'. Tolong bantu analisis singkat langkah awalnya.",
+                win.title, win.app_name, matched_kw
+            ),
+            window_title: win.title.clone(),
+        })
+    }
+}
+
+/// Spawns lightweight proactive context watcher + offline auto-reconnect probe (`NFR-06`).
+pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        let mut offline_ticks: u32 = 0;
+
+        loop {
+            interval.tick().await;
+
+            let (win_opt, snoozed, privacy_paused, cooldown_mins, is_offline, show_cursor) = {
+                let guard = state.inner.read().await;
+                (
+                    guard.last_active_window.clone(),
+                    guard.is_snoozed(),
+                    guard.privacy_guard_paused
+                        && guard.preferences.auto_privacy_protect
+                        && !guard.is_allow_once_active(),
+                    guard.preferences.proactive_cooldown_mins,
+                    guard.active_activity == Some(crate::state::OrionStatus::Offline),
+                    guard.preferences.ai_cursor_enabled,
+                )
+            };
+
+            // Automatic network recovery probe when Status Dot is Offline.
+            if is_offline {
+                offline_ticks += 1;
+                if offline_ticks >= 3 {
+                    offline_ticks = 0;
+                    let cfg_opt = {
+                        let guard = state.inner.read().await;
+                        guard.active_provider().cloned()
+                    };
+                    if let Some(cfg) = cfg_opt {
+                        let key = if cfg.requires_api_key() {
+                            crate::storage::keychain::load_api_key(&cfg.id)
+                                .ok()
+                                .flatten()
+                        } else {
+                            None
+                        };
+                        if let Ok(provider) = crate::ai::build_provider(&cfg, key) {
+                            if provider.test_connection().await.is_ok() {
+                                state.set_activity(&app, None, None).await;
+                            }
+                        }
+                    }
+                }
+            } else {
+                offline_ticks = 0;
+            }
+
+            if let Some(win) = win_opt {
+                let offer = {
+                    let mut engine = state.proactive.lock().await;
+                    engine.evaluate(&win, CoreState::now_unix(), cooldown_mins, snoozed, privacy_paused)
+                };
+                if let Some(offer) = offer {
+                    let _ = app.emit(EVENT_PROACTIVE_OFFER, &offer);
+                    if show_cursor {
+                        {
+                            let mut guard = state.inner.write().await;
+                            guard.cursor_mode = CursorMode::Pointing;
+                            guard.cursor_hint = Some("Ada error nih — mau dibahas bareng?".to_string());
+                        }
+                        state.emit_cursor(&app).await;
+                    }
+                    // Show non-focus-stealing toast window in bottom-right corner.
+                    crate::show_toast_window(&app);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn err_win(title: &str) -> ActiveWindowInfo {
+        ActiveWindowInfo {
+            title: title.to_string(),
+            app_name: "Code.exe".to_string(),
+            process_path: "C:\\Code.exe".to_string(),
+        }
+    }
+
+    #[test]
+    fn enforces_dwell_time_and_anti_clippy_cooldown() {
+        let mut eng = ProactiveEngine::default();
+        let w = err_win("error[E0382]: cannot borrow as mutable");
+
+        assert!(eng.evaluate(&w, 100, 10, false, false).is_none());
+        assert!(eng.evaluate(&w, 140, 10, false, false).is_none());
+
+        let offer = eng.evaluate(&w, 165, 10, false, false);
+        assert!(offer.is_some());
+
+        // Immediately blocked by cooldown
+        assert!(eng.evaluate(&w, 200, 10, false, false).is_none());
+
+        // Blocked while snoozed or privacy paused
+        assert!(eng.evaluate(&w, 900, 10, true, false).is_none());
+        assert!(eng.evaluate(&w, 900, 10, false, true).is_none());
+    }
+
+    #[test]
+    fn dismiss_blocks_same_window_key() {
+        let mut eng = ProactiveEngine::default();
+        let w = err_win("SyntaxError: unexpected token");
+        eng.evaluate(&w, 100, 10, false, false);
+        eng.record_dismiss(120);
+        assert!(eng.evaluate(&w, 1500, 10, false, false).is_none());
+    }
+}

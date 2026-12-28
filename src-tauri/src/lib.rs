@@ -8,6 +8,8 @@ pub mod storage;
 
 use std::sync::Arc;
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -23,10 +25,14 @@ use crate::ai::{
     build_provider, AiChunkEvent, Attachment, ChatMessage, ChatRequest, ChatRole,
     DEFAULT_SYSTEM_PROMPT,
 };
+use crate::audio::transcribe_audio;
+use crate::privacy::{redact_pii, RedactionReport};
+use crate::proactive::{spawn_proactive_and_recovery_loop, ProactiveOfferEvent, EVENT_PROACTIVE_OFFER};
+use crate::screen::{capture_clean_frame_now, spawn_screen_watcher};
 use crate::state::{
     AppState, AppStateSnapshot, CoreState, CursorMode, CursorUpdateEvent, DotPosition,
-    OrionPreferences, OrionStatus, ProviderConfig, ProviderConfigView, EVENT_AI_CHUNK,
-    EVENT_PREFERENCES_UPDATED,
+    OrionPreferences, OrionStatus, ProviderConfig, ProviderConfigView, ProviderKind,
+    EVENT_AI_CHUNK, EVENT_PILL_PREFILL, EVENT_PREFERENCES_UPDATED, EVENT_VOICE_TRANSCRIPT,
 };
 use crate::storage::config::{load_config, save_config, PersistedConfig};
 use crate::storage::db::{ConversationSummary, OrionDb, StoredMessage};
@@ -37,6 +43,8 @@ const STATUS_DOT_WINDOW: &str = "status-dot";
 const PILL_WINDOW: &str = "pill";
 const SETTINGS_WINDOW: &str = "settings";
 const AI_CURSOR_WINDOW: &str = "ai-cursor";
+const TOAST_WINDOW: &str = "toast";
+const ONBOARDING_WINDOW: &str = "onboarding";
 
 // --- Internal helpers ---
 
@@ -58,6 +66,14 @@ async fn build_snapshot(state: &AppState) -> AppStateSnapshot {
         .map(|p| !p.requires_api_key() || keychain::has_api_key(&p.id))
         .unwrap_or(false);
     guard.snapshot(has_key)
+}
+
+fn ensure_default_providers_present(cfg: &mut PersistedConfig) {
+    for def in crate::state::default_providers() {
+        if !cfg.providers.iter().any(|p| p.id == def.id) {
+            cfg.providers.push(def);
+        }
+    }
 }
 
 fn position_status_dot_with_size(app: &AppHandle, pos: DotPosition, expanded: bool) {
@@ -114,7 +130,6 @@ fn setup_ai_cursor_window(app: &AppHandle, visible: bool) {
             size.height as f64 / scale,
         ));
     }
-    // Critical: overlay must ALWAYS pass mouse clicks through to underlying apps.
     let _ = win.set_ignore_cursor_events(true);
     if visible {
         let _ = win.show();
@@ -131,6 +146,28 @@ fn sync_ai_cursor_visibility(app: &AppHandle, visible: bool) {
     if visible {
         let _ = win.show();
     } else {
+        let _ = win.hide();
+    }
+}
+
+/// Shows the non-focus-stealing proactive toast at bottom-right (Windows) above the taskbar.
+pub fn show_toast_window(app: &AppHandle) {
+    let Some(win) = app.get_webview_window(TOAST_WINDOW) else {
+        return;
+    };
+    if let Ok(Some(monitor)) = win.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let screen_w = monitor.size().width as f64 / scale;
+        let screen_h = monitor.size().height as f64 / scale;
+        let x = (screen_w - 336.0 - 18.0).max(12.0);
+        let y = (screen_h - 134.0 - 58.0).max(12.0);
+        let _ = win.set_position(LogicalPosition::new(x, y));
+    }
+    let _ = win.show();
+}
+
+fn hide_toast_internal(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(TOAST_WINDOW) {
         let _ = win.hide();
     }
 }
@@ -161,7 +198,7 @@ fn open_settings_internal(app: &AppHandle) {
         WebviewUrl::App("src/windows/settings/index.html".into()),
     )
     .title("Orion — Settings")
-    .inner_size(780.0, 540.0)
+    .inner_size(780.0, 560.0)
     .center()
     .resizable(false)
     .transparent(true)
@@ -169,7 +206,32 @@ fn open_settings_internal(app: &AppHandle) {
     .build();
 }
 
-fn register_shortcut_safe(app: &AppHandle, new_shortcut: &str, old_shortcut: Option<&str>) -> Result<(), String> {
+fn open_onboarding_internal(app: &AppHandle) {
+    if let Some(existing) = app.get_webview_window(ONBOARDING_WINDOW) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return;
+    }
+
+    let _ = WebviewWindowBuilder::new(
+        app,
+        ONBOARDING_WINDOW,
+        WebviewUrl::App("src/windows/onboarding/index.html".into()),
+    )
+    .title("Welcome to Orion")
+    .inner_size(560.0, 440.0)
+    .center()
+    .resizable(false)
+    .transparent(true)
+    .decorations(false)
+    .build();
+}
+
+fn register_shortcut_safe(
+    app: &AppHandle,
+    new_shortcut: &str,
+    old_shortcut: Option<&str>,
+) -> Result<(), String> {
     let gs = app.global_shortcut();
     if let Some(old) = old_shortcut {
         if old != new_shortcut {
@@ -177,7 +239,6 @@ fn register_shortcut_safe(app: &AppHandle, new_shortcut: &str, old_shortcut: Opt
         }
     }
     if let Err(err) = gs.register(new_shortcut) {
-        // Restore old shortcut if re-registering the new one failed.
         if let Some(old) = old_shortcut {
             if old != new_shortcut {
                 let _ = gs.register(old);
@@ -208,7 +269,10 @@ async fn update_preferences(
 ) -> Result<OrionPreferences, String> {
     let (old_shortcut, old_auto_start) = {
         let guard = state.inner.read().await;
-        (guard.preferences.shortcut.clone(), guard.preferences.auto_start)
+        (
+            guard.preferences.shortcut.clone(),
+            guard.preferences.auto_start,
+        )
     };
 
     if preferences.shortcut != old_shortcut {
@@ -251,9 +315,15 @@ async fn set_snooze(
     state: State<'_, AppState>,
     minutes: u64,
 ) -> Result<AppStateSnapshot, String> {
+    // Hard-mute microphone stream immediately when entering Snooze.
+    state.audio.hard_mute();
+    hide_toast_internal(&app);
     {
         let mut guard = state.inner.write().await;
         guard.snooze_until_unix = Some(CoreState::now_unix() + minutes.saturating_mul(60));
+        if guard.active_activity == Some(OrionStatus::Listening) {
+            guard.active_activity = None;
+        }
     }
     sync_ai_cursor_visibility(&app, false);
     state.emit_status(&app).await;
@@ -294,9 +364,13 @@ async fn toggle_voice_listening(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AppStateSnapshot, String> {
-    {
+    let enabled = {
         let mut guard = state.inner.write().await;
         guard.preferences.voice_listening_enabled = !guard.preferences.voice_listening_enabled;
+        guard.preferences.voice_listening_enabled
+    };
+    if !enabled {
+        state.audio.hard_mute();
     }
     persist_state(&app, &state).await?;
     state.emit_status(&app).await;
@@ -399,7 +473,7 @@ async fn demo_ai_cursor(app: AppHandle, state: State<'_, AppState>) -> Result<()
                 w * 0.50,
                 h * 0.22,
                 CursorMode::Pointing,
-                Some("Tekan Alt + Space kapan aja untuk chat cepat".to_string()),
+                Some("Klik mikrofon di Pill untuk bicara (ID/EN/ZH/TL)".to_string()),
             ),
             (w * 0.14, h * 0.16, CursorMode::Idle, None),
         ];
@@ -443,17 +517,48 @@ async fn allow_screen_temporarily(
     {
         let mut guard = state.inner.write().await;
         guard.allow_once_until_unix = Some(CoreState::now_unix() + minutes.saturating_mul(60));
+        guard.privacy_guard_paused = false;
     }
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
 
 #[tauri::command]
-fn close_hello_window(app: AppHandle) {
+async fn close_hello_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(HELLO_WINDOW) {
-        // Destroy (not hide) so WebView memory is returned to the OS immediately.
         let _ = win.destroy();
     }
+    let needs_onboarding = !state.inner.read().await.preferences.has_completed_onboarding;
+    if needs_onboarding {
+        open_onboarding_internal(&app);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_onboarding_window(app: AppHandle) {
+    open_onboarding_internal(&app);
+}
+
+#[tauri::command]
+fn close_onboarding_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window(ONBOARDING_WINDOW) {
+        let _ = win.destroy();
+    }
+}
+
+#[tauri::command]
+async fn complete_onboarding(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut guard = state.inner.write().await;
+        guard.preferences.has_completed_onboarding = true;
+    }
+    persist_state(&app, &state).await?;
+    if let Some(win) = app.get_webview_window(ONBOARDING_WINDOW) {
+        let _ = win.destroy();
+    }
+    state.emit_status(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -484,10 +589,163 @@ fn open_settings_window(app: AppHandle) {
 #[tauri::command]
 fn close_settings_window(app: AppHandle) {
     if let Some(win) = app.get_webview_window(SETTINGS_WINDOW) {
-        // Destroy on close to honor low-RAM lifecycle rules.
         let _ = win.destroy();
     }
 }
+
+// --- Voice Push-to-Talk & 4-Language STT Commands ---
+
+#[tauri::command]
+async fn start_voice_recording(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let snoozed = state.inner.read().await.is_snoozed();
+    if snoozed {
+        return Err("Orion sedang Snooze — matikan Snooze untuk memakai mikrofon.".to_string());
+    }
+    state.audio.start()?;
+    state
+        .set_activity(&app, Some(OrionStatus::Listening), None)
+        .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_voice_recording(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.audio.hard_mute();
+    state.set_activity(&app, None, None).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_voice_recording_and_transcribe(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let recorded = match state.audio.stop() {
+        Ok(r) => r,
+        Err(e) => {
+            state.set_activity(&app, None, None).await;
+            return Err(e);
+        }
+    };
+
+    state
+        .set_activity(&app, Some(OrionStatus::Thinking), None)
+        .await;
+
+    // Pick best STT provider with an API key (prefer Groq Whisper -> OpenAI Whisper -> Gemini Audio).
+    let (candidate_opt, langs) = {
+        let guard = state.inner.read().await;
+        let langs = guard.preferences.voice_languages.clone();
+        let active = guard.active_provider().cloned();
+
+        let pick = |id: &str| -> Option<(ProviderConfig, String)> {
+            let p = guard.providers.iter().find(|c| c.id == id)?.clone();
+            let k = keychain::load_api_key(&p.id).ok().flatten()?;
+            Some((p, k))
+        };
+
+        let chosen = active
+            .and_then(|p| {
+                if matches!(p.kind, ProviderKind::Gemini | ProviderKind::OpenAiCompat) {
+                    let k = keychain::load_api_key(&p.id).ok().flatten()?;
+                    Some((p, k))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| pick("groq"))
+            .or_else(|| pick("openai"))
+            .or_else(|| pick("gemini"));
+
+        (chosen, langs)
+    };
+
+    let Some((cfg, api_key)) = candidate_opt else {
+        state.set_activity(&app, None, None).await;
+        return Err(
+            "STT butuh API key Gemini, Groq, atau OpenAI di Settings → AI Providers.".to_string(),
+        );
+    };
+
+    match transcribe_audio(&cfg, &api_key, recorded, &langs).await {
+        Ok(transcript) => {
+            let _ = app.emit(EVENT_VOICE_TRANSCRIPT, &transcript);
+            state.set_activity(&app, None, None).await;
+            Ok(transcript)
+        }
+        Err(err) => {
+            state.set_activity(&app, None, None).await;
+            Err(err)
+        }
+    }
+}
+
+// --- Proactive Toast & Privacy Helper Commands ---
+
+#[tauri::command]
+async fn dismiss_proactive_toast(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    hide_toast_internal(&app);
+    state.proactive.lock().await.record_dismiss(CoreState::now_unix());
+    {
+        let mut guard = state.inner.write().await;
+        if guard.cursor_mode == CursorMode::Pointing {
+            guard.cursor_mode = CursorMode::Idle;
+            guard.cursor_hint = None;
+        }
+    }
+    state.emit_cursor(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn accept_proactive_offer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    context_prompt: String,
+) -> Result<(), String> {
+    hide_toast_internal(&app);
+    state.proactive.lock().await.record_dismiss(CoreState::now_unix());
+    if let Some(win) = app.get_webview_window(PILL_WINDOW) {
+        position_pill(&app);
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    let _ = app.emit(EVENT_PILL_PREFILL, context_prompt);
+    Ok(())
+}
+
+#[tauri::command]
+async fn trigger_test_proactive_toast(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let offer = ProactiveOfferEvent {
+        title: "Butuh bantuan bareng?".to_string(),
+        message: "Error `E0382` terdeteksi di `main.rs`. Mau dibahas bareng Orion?".to_string(),
+        context_prompt: "Tolong jelaskan singkat cara mengatasi error E0382 (use of moved value) di Rust.".to_string(),
+        window_title: "main.rs — Visual Studio Code".to_string(),
+    };
+    let _ = app.emit(EVENT_PROACTIVE_OFFER, &offer);
+    show_toast_window(&app);
+    let cursor_on = state.inner.read().await.preferences.ai_cursor_enabled;
+    if cursor_on {
+        {
+            let mut guard = state.inner.write().await;
+            guard.cursor_mode = CursorMode::Pointing;
+            guard.cursor_hint = Some("Error E0382 di sini — mau dibahas bareng?".to_string());
+        }
+        state.emit_cursor(&app).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn preview_pii_redaction(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<RedactionReport, String> {
+    let redact_emails = state.inner.read().await.preferences.redact_emails;
+    Ok(redact_pii(&text, redact_emails))
+}
+
+// --- Provider & BYOK Commands ---
 
 #[tauri::command]
 async fn list_provider_configs(
@@ -506,7 +764,7 @@ async fn list_provider_configs(
                 base_url: p.base_url,
                 model: p.model,
                 fast_model: p.fast_model,
-                requires_api_key: p.kind != crate::state::ProviderKind::Ollama,
+                requires_api_key: p.kind != ProviderKind::Ollama,
                 has_api_key: has_key,
                 masked_api_key: masked,
             }
@@ -615,6 +873,8 @@ async fn test_provider_connection(
     }
 }
 
+// --- Chat & SQLite Commands ---
+
 #[derive(Debug, Deserialize)]
 pub struct ChatRequestPayload {
     pub user_message: String,
@@ -685,12 +945,20 @@ async fn send_chat_message(
     state: State<'_, AppState>,
     payload: ChatRequestPayload,
 ) -> Result<ChatDispatchResult, String> {
-    let cfg = {
+    let (cfg, privacy_on, redact_emails, allow_once, custom_sensitive, screen_on) = {
         let guard = state.inner.read().await;
-        guard
+        let p = guard
             .active_provider()
             .cloned()
-            .ok_or_else(|| "Belum ada provider AI yang dikonfigurasi.".to_string())?
+            .ok_or_else(|| "Belum ada provider AI yang dikonfigurasi.".to_string())?;
+        (
+            p,
+            guard.preferences.auto_privacy_protect,
+            guard.preferences.redact_emails,
+            guard.is_allow_once_active(),
+            guard.preferences.sensitive_apps.clone(),
+            guard.preferences.screen_awareness_enabled,
+        )
     };
 
     let api_key = if cfg.requires_api_key() {
@@ -700,11 +968,10 @@ async fn send_chat_message(
     };
     let provider = build_provider(&cfg, api_key).map_err(|e| e.to_string())?;
 
-    // Cancel any previous in-flight generation cleanly.
     state.cancel_active_chat().await;
 
     let dropped_files = payload.dropped_files.unwrap_or_default();
-    let attachment_names: Vec<String> = dropped_files
+    let mut attachment_names: Vec<String> = dropped_files
         .iter()
         .map(|att| {
             att.file_name
@@ -713,17 +980,44 @@ async fn send_chat_message(
         })
         .collect();
 
-    // Ensure SQLite conversation and load rolling context window (12 messages / ~6 turns)
-    // BEFORE inserting the current user message so it isn't duplicated in history.
+    // Auto-attach latest RAM screen frame when user toggles Eye ON and privacy permits.
+    let mut screen_context: Option<Attachment> = None;
+    let should_attach_screen = payload.attach_screen_context.unwrap_or(false) && screen_on;
+    if should_attach_screen {
+        let enforce_guard = privacy_on && !allow_once;
+        let cached = {
+            let guard = state.last_screen_frame.lock().await;
+            guard.clone().filter(|f| CoreState::now_unix().saturating_sub(f.captured_at_unix) <= 20)
+        };
+        let frame_opt = if let Some(f) = cached {
+            Some(f)
+        } else {
+            tokio::task::spawn_blocking(move || {
+                capture_clean_frame_now(&custom_sensitive, enforce_guard).ok()
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        if let Some(frame) = frame_opt {
+            attachment_names.push("screen-context.jpg".to_string());
+            screen_context = Some(Attachment {
+                mime_type: frame.mime_type,
+                data_base64: BASE64_STANDARD.encode(&frame.bytes),
+                file_name: Some("screen-context.jpg".to_string()),
+            });
+        }
+    }
+
     let conversation_id = state
         .db
         .ensure_conversation(payload.conversation_id.as_deref(), &payload.user_message)?;
-    let rolling_history = match payload.history {
+    let raw_history = match payload.history {
         Some(explicit) => explicit,
         None => state.db.get_recent_context(&conversation_id, 12)?,
     };
 
-    // Privacy: persist only message text & attachment filenames, never image bytes.
+    // Persist original user turn locally (zero image bytes saved).
     state.db.append_message(
         &conversation_id,
         ChatRole::User,
@@ -731,6 +1025,21 @@ async fn send_chat_message(
         &attachment_names,
         Some(&cfg.id),
     )?;
+
+    // Lapisan 2 Auto-Privacy Protect: local PII regex redaction strictly before outbound CLOUD calls.
+    let (outbound_message, outbound_history) = if privacy_on && !cfg.is_local() {
+        let clean_msg = redact_pii(&payload.user_message, redact_emails).redacted_text;
+        let clean_hist = raw_history
+            .into_iter()
+            .map(|m| ChatMessage {
+                role: m.role,
+                content: redact_pii(&m.content, redact_emails).redacted_text,
+            })
+            .collect();
+        (clean_msg, clean_hist)
+    } else {
+        (payload.user_message, raw_history)
+    };
 
     let request_id = Uuid::new_v4().to_string();
     *state.active_request_id.write().await = Some(request_id.clone());
@@ -745,11 +1054,10 @@ async fn send_chat_message(
         system_prompt: payload
             .system_prompt
             .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string()),
-        user_message: payload.user_message,
-        // Screen context attachment pipeline connects in Tahap 4.
-        screen_context: None,
+        user_message: outbound_message,
+        screen_context,
         dropped_files,
-        history: rolling_history,
+        history: outbound_history,
     };
 
     state
@@ -778,7 +1086,6 @@ async fn send_chat_message(
             )
             .await;
 
-        // Guard against stale/superseded requests overwriting newer status.
         let is_current = state_for_task.active_request_id.read().await.as_deref()
             == Some(req_id_for_task.as_str());
         if !is_current {
@@ -933,7 +1240,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             match id {
                 "open_pill" => toggle_pill_internal(app),
                 "settings" => open_settings_internal(app),
-                "quit" => app.exit(0),
+                "quit" => {
+                    app.state::<AppState>().audio.hard_mute();
+                    app.exit(0);
+                }
                 "toggle_cursor" => {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -1046,8 +1356,11 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let loaded = load_config(app.handle());
+            let mut loaded = load_config(app.handle());
+            ensure_default_providers_present(&mut loaded);
+
             let show_hello = loaded.preferences.show_hello_on_startup;
+            let needs_onboarding = !loaded.preferences.has_completed_onboarding;
             let dot_pos = loaded.preferences.dot_position;
             let shortcut = loaded.preferences.shortcut.clone();
             let cursor_enabled = loaded.preferences.ai_cursor_enabled;
@@ -1058,7 +1371,6 @@ pub fn run() {
 
             setup_tray(app.handle())?;
 
-            // Register global shortcut (default: `Alt+Space`).
             if let Err(err) = register_shortcut_safe(app.handle(), &shortcut, None) {
                 eprintln!("[Orion] {err}");
                 let inner = app_state.inner.clone();
@@ -1073,10 +1385,18 @@ pub fn run() {
             setup_ai_cursor_window(app.handle(), cursor_enabled);
 
             if !show_hello {
-                close_hello_window(app.handle().clone());
+                if let Some(win) = app.get_webview_window(HELLO_WINDOW) {
+                    let _ = win.destroy();
+                }
+                if needs_onboarding {
+                    open_onboarding_internal(app.handle());
+                }
             }
 
-            spawn_timer_watcher(app.handle().clone(), app_state);
+            // Background engines: timer expiry, Smart Screen Awareness (`xcap`), Proactive Pair-Mode + Recovery.
+            spawn_timer_watcher(app.handle().clone(), app_state.clone());
+            spawn_screen_watcher(app.handle().clone(), app_state.clone());
+            spawn_proactive_and_recovery_loop(app.handle().clone(), app_state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1095,11 +1415,21 @@ pub fn run() {
             set_status_dot_expanded,
             allow_screen_temporarily,
             close_hello_window,
+            open_onboarding_window,
+            close_onboarding_window,
+            complete_onboarding,
             toggle_pill_window,
             hide_pill_window,
             set_pill_height,
             open_settings_window,
             close_settings_window,
+            start_voice_recording,
+            cancel_voice_recording,
+            stop_voice_recording_and_transcribe,
+            dismiss_proactive_toast,
+            accept_proactive_offer,
+            trigger_test_proactive_toast,
+            preview_pii_redaction,
             list_provider_configs,
             save_provider_config,
             set_active_provider,

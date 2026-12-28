@@ -1,3 +1,4 @@
+pub mod anthropic;
 pub mod gemini;
 pub mod openai_compat;
 
@@ -134,10 +135,32 @@ pub fn build_provider(
             config.model.clone(),
             api_key,
         ))),
-        ProviderKind::Anthropic => Err(AiError::UnsupportedProvider(
-            "Anthropic Claude (dijadwalkan pada v1.0)".to_string(),
-        )),
+        ProviderKind::Anthropic => {
+            let key = api_key.ok_or(AiError::MissingApiKey)?;
+            Ok(Arc::new(anthropic::AnthropicProvider::new(
+                config.id.clone(),
+                config.base_url.clone(),
+                config.model.clone(),
+                key,
+            )))
+        }
     }
+}
+
+/// Dual-Model Routing helper (`docs/API_PROVIDERS.md` §3):
+/// Builds the fast/cheap watcher provider when configured, falling back to `fast_model`
+/// on the same provider or the primary chat model.
+pub fn build_fast_provider(
+    config: &ProviderConfig,
+    api_key: Option<String>,
+) -> Result<Arc<dyn AiProvider>, AiError> {
+    let mut fast_cfg = config.clone();
+    if let Some(fast_model) = config.fast_model.as_deref().map(str::trim) {
+        if !fast_model.is_empty() {
+            fast_cfg.model = fast_model.to_string();
+        }
+    }
+    build_provider(&fast_cfg, api_key)
 }
 
 /// Shared HTTP client builder with sane timeouts for responsive UX.

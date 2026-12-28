@@ -1,2 +1,5 @@
-//! Auto-Privacy Protect module (Active Window Guard & local PII regex redaction).
-//! Scheduled for Tahap 4 (`v0.2`).
+pub mod pii_redactor;
+pub mod window_guard;
+
+pub use pii_redactor::{redact_pii, RedactionReport};
+pub use window_guard::{evaluate_window_privacy, ActiveWindowInfo, PrivacyVerdict};

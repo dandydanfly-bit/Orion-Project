@@ -36,6 +36,8 @@ export default defineConfig({
         pill: resolve(__dirname, "src/windows/pill/index.html"),
         settings: resolve(__dirname, "src/windows/settings/index.html"),
         "ai-cursor": resolve(__dirname, "src/windows/ai-cursor/index.html"),
+        toast: resolve(__dirname, "src/windows/toast/index.html"),
+        onboarding: resolve(__dirname, "src/windows/onboarding/index.html"),
       },
     },
   },

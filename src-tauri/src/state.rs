@@ -6,12 +6,17 @@ use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, RwLock};
 
+use crate::audio::AudioRecorder;
+use crate::privacy::ActiveWindowInfo;
+use crate::proactive::ProactiveEngine;
 use crate::storage::db::OrionDb;
 
 pub const EVENT_STATUS_CHANGED: &str = "orion://status-changed";
 pub const EVENT_AI_CHUNK: &str = "orion://ai-chunk";
 pub const EVENT_PREFERENCES_UPDATED: &str = "orion://preferences-updated";
 pub const EVENT_CURSOR_UPDATE: &str = "orion://cursor-update";
+pub const EVENT_PILL_PREFILL: &str = "orion://pill-prefill";
+pub const EVENT_VOICE_TRANSCRIPT: &str = "orion://voice-transcript";
 
 /// Global runtime status reflected by the Status Dot indicator.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,6 +101,10 @@ impl ProviderConfig {
     pub fn requires_api_key(&self) -> bool {
         !matches!(self.kind, ProviderKind::Ollama)
     }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self.kind, ProviderKind::Ollama)
+    }
 }
 
 /// Frontend-safe provider descriptor including masked key status only.
@@ -141,6 +150,12 @@ pub struct OrionPreferences {
     pub ai_cursor_enabled: bool,
     #[serde(default = "default_cursor_color")]
     pub cursor_color: String,
+    #[serde(default)]
+    pub has_completed_onboarding: bool,
+    #[serde(default)]
+    pub redact_emails: bool,
+    #[serde(default)]
+    pub sensitive_apps: Vec<String>,
 }
 
 impl Default for OrionPreferences {
@@ -167,6 +182,9 @@ impl Default for OrionPreferences {
             fast_provider_id: None,
             ai_cursor_enabled: true,
             cursor_color: default_cursor_color(),
+            has_completed_onboarding: false,
+            redact_emails: false,
+            sensitive_apps: Vec::new(),
         }
     }
 }
@@ -198,6 +216,14 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             fast_model: Some("llama-3.1-8b-instant".to_string()),
         },
         ProviderConfig {
+            id: "anthropic".to_string(),
+            label: "Anthropic Claude".to_string(),
+            kind: ProviderKind::Anthropic,
+            base_url: "https://api.anthropic.com/v1".to_string(),
+            model: "claude-sonnet-4-20250514".to_string(),
+            fast_model: Some("claude-3-5-haiku-latest".to_string()),
+        },
+        ProviderConfig {
             id: "openrouter".to_string(),
             label: "OpenRouter".to_string(),
             kind: ProviderKind::OpenAiCompat,
@@ -217,7 +243,6 @@ pub fn default_providers() -> Vec<ProviderConfig> {
 }
 
 /// Single-slot in-memory screen frame buffer (zero disk persistence).
-/// Populated by `screen/` in Tahap 4.
 #[derive(Debug, Clone)]
 pub struct ScreenFrame {
     pub mime_type: String,
@@ -253,6 +278,7 @@ pub struct AppStateSnapshot {
     pub shortcut: String,
     pub shortcut_error: Option<String>,
     pub theme: ThemeMode,
+    pub has_completed_onboarding: bool,
 }
 
 pub struct CoreState {
@@ -264,6 +290,7 @@ pub struct CoreState {
     pub allow_once_until_unix: Option<u64>,
     pub last_error: Option<String>,
     pub shortcut_error: Option<String>,
+    pub last_active_window: Option<ActiveWindowInfo>,
     pub cursor_x: f64,
     pub cursor_y: f64,
     pub cursor_mode: CursorMode,
@@ -281,6 +308,7 @@ impl CoreState {
             allow_once_until_unix: None,
             last_error: None,
             shortcut_error: None,
+            last_active_window: None,
             cursor_x: 160.0,
             cursor_y: 120.0,
             cursor_mode: CursorMode::Idle,
@@ -351,6 +379,15 @@ impl CoreState {
             .or_else(|| self.providers.first())
     }
 
+    pub fn fast_provider(&self) -> Option<&ProviderConfig> {
+        if let Some(fast_id) = &self.preferences.fast_provider_id {
+            if let Some(found) = self.providers.iter().find(|p| &p.id == fast_id) {
+                return Some(found);
+            }
+        }
+        self.active_provider()
+    }
+
     pub fn status_event(&self) -> StatusChangedEvent {
         StatusChangedEvent {
             status: self.resolve_status(),
@@ -399,6 +436,7 @@ impl CoreState {
             shortcut: self.preferences.shortcut.clone(),
             shortcut_error: self.shortcut_error.clone(),
             theme: self.preferences.theme,
+            has_completed_onboarding: self.preferences.has_completed_onboarding,
         }
     }
 }
@@ -408,6 +446,8 @@ impl CoreState {
 pub struct AppState {
     pub inner: Arc<RwLock<CoreState>>,
     pub db: Arc<OrionDb>,
+    pub audio: Arc<AudioRecorder>,
+    pub proactive: Arc<Mutex<ProactiveEngine>>,
     pub last_screen_frame: Arc<Mutex<Option<ScreenFrame>>>,
     pub active_chat_abort: Arc<Mutex<Option<JoinHandle<()>>>>,
     pub active_request_id: Arc<RwLock<Option<String>>>,
@@ -422,6 +462,8 @@ impl AppState {
         Self {
             inner: Arc::new(RwLock::new(CoreState::new(preferences, providers))),
             db,
+            audio: Arc::new(AudioRecorder::new()),
+            proactive: Arc::new(Mutex::new(ProactiveEngine::default())),
             last_screen_frame: Arc::new(Mutex::new(None)),
             active_chat_abort: Arc::new(Mutex::new(None)),
             active_request_id: Arc::new(RwLock::new(None)),
@@ -455,7 +497,6 @@ impl AppState {
             let mut guard = self.inner.write().await;
             guard.active_activity = activity;
             guard.last_error = error;
-            // Sync AI cursor mode softly with active state.
             guard.cursor_mode = match activity {
                 Some(OrionStatus::Thinking) => CursorMode::Thinking,
                 Some(OrionStatus::Listening) => CursorMode::Listening,

@@ -81,6 +81,9 @@ export function SettingsApp() {
   const [editBaseUrl, setEditBaseUrl] = useState("");
   const [shortcutError, setShortcutError] = useState<string | null>(null);
   const [confirmClearDb, setConfirmClearDb] = useState(false);
+  const [sensitiveAppsDraft, setSensitiveAppsDraft] = useState("");
+  const [piiSample, setPiiSample] = useState("");
+  const [piiPreview, setPiiPreview] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
 
   async function refreshAll() {
@@ -90,6 +93,7 @@ export function SettingsApp() {
       orionIpc.getAppState(),
     ]);
     setPrefs(p);
+    setSensitiveAppsDraft(p.sensitive_apps.join(", "));
     applyTheme(p.theme);
     setProviders(list);
     setShortcutError(snap.shortcut_error ?? null);
@@ -329,13 +333,27 @@ export function SettingsApp() {
                     ))}
                   </div>
                 </div>
-                <div>
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => void orionIpc.demoAiCursor()}
                     className="px-3 py-1.5 rounded-lg bg-[#0a84ff]/25 border border-[#0a84ff]/45 text-white text-xs font-medium hover:bg-[#0a84ff]/35 transition-colors"
                   >
                     Tes Gerak AI Cursor di Layar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void orionIpc.triggerTestProactiveToast()}
+                    className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs hover:bg-white/15 transition-colors"
+                  >
+                    Tes Proactive Toast
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void orionIpc.openOnboardingWindow()}
+                    className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs hover:bg-white/15 transition-colors"
+                  >
+                    Jalankan Onboarding
                   </button>
                 </div>
               </section>
@@ -449,6 +467,33 @@ export function SettingsApp() {
                   );
                 })}
               </div>
+
+              <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-3 flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium">Dual-Model Routing (Opsional)</div>
+                    <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                      Pisahkan provider cepat/hemat untuk watcher proaktif dari model utama Pill.
+                    </div>
+                  </div>
+                  <select
+                    value={prefs?.fast_provider_id ?? ""}
+                    onChange={(e) =>
+                      void savePrefs({ fast_provider_id: e.target.value || null })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  >
+                    <option value="" className="bg-[#1c1c1e]">
+                      Sama dengan Utama
+                    </option>
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id} className="bg-[#1c1c1e]">
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </section>
 
               {currentProvider && (
                 <section className="flex flex-col gap-3 rounded-xl border border-white/10 bg-white/5 p-4">
@@ -650,14 +695,80 @@ export function SettingsApp() {
                 </p>
               </header>
 
-              <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-2">
+              <section className="rounded-xl border border-white/10 bg-white/5 px-4 py-2 divide-y divide-white/8">
                 <Toggle
                   label="Auto-Privacy Protect"
                   hint="Otomatis jeda capture pada Password Manager, Incognito, Banking/OTP, dan aplikasi chat."
                   checked={prefs.auto_privacy_protect}
                   onChange={(v) => void savePrefs({ auto_privacy_protect: v })}
                 />
-                <div className="pb-3 pt-1">
+                <Toggle
+                  label="Sensor Email Pribadi (Regex Lokal)"
+                  hint="Ubah alamat email menjadi [REDACTED_EMAIL] sebelum dikirim ke cloud API."
+                  checked={prefs.redact_emails}
+                  onChange={(v) => void savePrefs({ redact_emails: v })}
+                />
+                <div className="py-3 flex flex-col gap-2">
+                  <label className="text-xs text-[var(--orion-text-secondary)]">
+                    Daftar Aplikasi / Judul Sensitif Kustom (pisahkan koma)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      value={sensitiveAppsDraft}
+                      onChange={(e) => setSensitiveAppsDraft(e.target.value)}
+                      placeholder="contoh: Notion, Discord, Pajak"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void savePrefs({
+                          sensitive_apps: sensitiveAppsDraft
+                            .split(",")
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-white/12 border border-white/15 text-xs"
+                    >
+                      Simpan
+                    </button>
+                  </div>
+                </div>
+                <div className="py-3 flex flex-col gap-2">
+                  <div className="text-xs text-[var(--orion-text-secondary)]">
+                    Uji Redaksi PII Lokal (API key, OTP, NIK, Kartu, HP)
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={piiSample}
+                      onChange={(e) => setPiiSample(e.target.value)}
+                      placeholder="Contoh: OTP 482910 HP +6281234567890"
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void orionIpc
+                          .previewPiiRedaction(piiSample)
+                          .then((rep) =>
+                            setPiiPreview(
+                              `${rep.redacted_text} (${rep.total_redactions} disensor)`,
+                            ),
+                          );
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#0a84ff]/25 border border-[#0a84ff]/45 text-xs"
+                    >
+                      Tes Sensor
+                    </button>
+                  </div>
+                  {piiPreview && (
+                    <div className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-black/35 text-[#86efac]">
+                      {piiPreview}
+                    </div>
+                  )}
+                </div>
+                <div className="py-3">
                   <button
                     type="button"
                     onClick={() => {

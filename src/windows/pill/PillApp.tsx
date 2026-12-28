@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   onAiChunk,
+  onPillPrefill,
   onPreferencesUpdated,
   onStatusChanged,
   orionIpc,
@@ -58,6 +59,8 @@ export function PillApp() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
 
   const activeReqRef = useRef<string | null>(null);
@@ -80,6 +83,7 @@ export function PillApp() {
     let unlistenChunk: (() => void) | undefined;
     let unlistenStatus: (() => void) | undefined;
     let unlistenPrefs: (() => void) | undefined;
+    let unlistenPrefill: (() => void) | undefined;
 
     void onAiChunk((chunk) => {
       if (activeReqRef.current && chunk.request_id !== activeReqRef.current) {
@@ -157,6 +161,15 @@ export function PillApp() {
       unlistenPrefs = fn;
     });
 
+    void onPillPrefill((prompt) => {
+      setHistoryOpen(false);
+      setError(null);
+      setInput(prompt);
+      window.setTimeout(() => inputRef.current?.focus(), 40);
+    }).then((fn) => {
+      unlistenPrefill = fn;
+    });
+
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         if (historyOpenRef.current) {
@@ -173,6 +186,7 @@ export function PillApp() {
       unlistenChunk?.();
       unlistenStatus?.();
       unlistenPrefs?.();
+      unlistenPrefill?.();
     };
   }, []);
 
@@ -344,6 +358,33 @@ export function PillApp() {
     await orionIpc.cancelActiveChat();
   }
 
+  async function handleVoiceClick() {
+    if (transcribing || streaming) return;
+    setError(null);
+
+    if (!recording) {
+      try {
+        await orionIpc.startVoiceRecording();
+        setRecording(true);
+      } catch (err) {
+        setError(typeof err === "string" ? err : String(err));
+      }
+      return;
+    }
+
+    setRecording(false);
+    setTranscribing(true);
+    try {
+      const text = await orionIpc.stopVoiceRecordingAndTranscribe();
+      setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+      inputRef.current?.focus();
+    } catch (err) {
+      setError(typeof err === "string" ? err : String(err));
+    } finally {
+      setTranscribing(false);
+    }
+  }
+
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
 
   async function handleCopyLast() {
@@ -489,14 +530,23 @@ export function PillApp() {
 
         <button
           type="button"
-          onClick={() => void orionIpc.toggleVoiceListening()}
+          onClick={() => void handleVoiceClick()}
+          disabled={transcribing}
           className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-            appState?.voice_listening_enabled
-              ? "bg-[#0a84ff]/25 text-[#3898ff]"
-              : "text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10"
+            recording
+              ? "bg-[#ff453a]/30 text-[#ff6961] animate-pulse ring-1 ring-[#ff453a]/60"
+              : transcribing
+                ? "bg-[#0a84ff]/25 text-[#3898ff] animate-pulse"
+                : "text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10"
           }`}
-          title="Voice Push-to-Talk (STT 4 bahasa di Tahap 5)"
-          aria-label="Toggle voice"
+          title={
+            recording
+              ? "Klik lagi untuk berhenti & transkrip (hard-mute)"
+              : transcribing
+                ? "Mentranskripsi suara (ID/EN/ZH/TL)…"
+                : "Push-to-Talk Suara (ID / EN / ZH / TL)"
+          }
+          aria-label="Push-to-talk voice"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
             <rect x="9" y="2" width="6" height="12" rx="3" />

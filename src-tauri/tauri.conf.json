@@ -70,6 +70,21 @@
         "shadow": false,
         "focus": false,
         "visible": false
+      },
+      {
+        "label": "toast",
+        "title": "Orion Suggestion",
+        "url": "src/windows/toast/index.html",
+        "width": 336,
+        "height": 134,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "visible": false
       }
     ],
     "security": {
