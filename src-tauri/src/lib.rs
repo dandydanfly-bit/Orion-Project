@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod ai;
 pub mod audio;
 pub mod hotkey;
@@ -297,6 +298,89 @@ fn register_shortcut_safe(
 }
 
 // --- Tauri IPC Commands ---
+
+pub fn primary_screen_logical_size(app: &AppHandle) -> (f64, f64) {
+    app.get_webview_window(AI_CURSOR_WINDOW)
+        .and_then(|win| win.primary_monitor().ok().flatten())
+        .map(|m| {
+            let s = m.scale_factor();
+            (m.size().width as f64 / s, m.size().height as f64 / s)
+        })
+        .unwrap_or((1280.0, 720.0))
+}
+
+#[tauri::command]
+async fn toggle_os_agent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    {
+        let mut guard = state.inner.write().await;
+        guard.preferences.os_agent_enabled = !guard.preferences.os_agent_enabled;
+    }
+    persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
+    state.emit_status(&app).await;
+    Ok(build_snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn execute_agent_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: agent::AgentAction,
+) -> Result<agent::AgentActionResultEvent, String> {
+    let (enabled, privacy_paused) = {
+        let guard = state.inner.read().await;
+        (
+            guard.preferences.os_agent_enabled,
+            guard.privacy_guard_paused
+                && guard.preferences.auto_privacy_protect
+                && !guard.is_allow_once_active(),
+        )
+    };
+    if !enabled {
+        return Err("OS Desktop Agent sedang nonaktif di Settings.".to_string());
+    }
+    if privacy_paused {
+        return Err("Aksi diblokir karena Auto-Privacy Protect sedang aktif pada jendela sensitif.".to_string());
+    }
+    let label = action.display_label();
+    if let Some((tx, ty)) = action.target_coords() {
+        {
+            let mut guard = state.inner.write().await;
+            guard.cursor_x = tx.max(0.0);
+            guard.cursor_y = ty.max(0.0);
+            guard.cursor_mode = CursorMode::Pointing;
+            guard.cursor_hint = Some(label.clone());
+        }
+        state.emit_cursor(&app).await;
+    }
+    let res = tokio::task::spawn_blocking(move || agent::execute_action(&action))
+        .await
+        .map_err(|e| e.to_string())?;
+    let ev = match res {
+        Ok(out) => agent::AgentActionResultEvent {
+            request_id: "manual".to_string(),
+            step: 1,
+            total: 1,
+            label,
+            ok: true,
+            output: out,
+        },
+        Err(err) => agent::AgentActionResultEvent {
+            request_id: "manual".to_string(),
+            step: 1,
+            total: 1,
+            label,
+            ok: false,
+            output: err,
+        },
+    };
+    let _ = app.emit(agent::EVENT_AGENT_ACTION, &ev);
+    Ok(ev)
+}
 
 #[tauri::command]
 async fn get_app_state(state: State<'_, AppState>) -> Result<AppStateSnapshot, String> {
@@ -1244,7 +1328,7 @@ async fn send_chat_message(
     state: State<'_, AppState>,
     payload: ChatRequestPayload,
 ) -> Result<ChatDispatchResult, String> {
-    let (cfg, privacy_on, redact_emails, allow_once, custom_sensitive, screen_on, share_specs) = {
+    let (cfg, privacy_on, redact_emails, allow_once, custom_sensitive, screen_on, share_specs, os_agent_on) = {
         let guard = state.inner.read().await;
         let p = guard
             .active_provider()
@@ -1258,6 +1342,7 @@ async fn send_chat_message(
             guard.preferences.sensitive_apps.clone(),
             guard.preferences.screen_awareness_enabled,
             guard.preferences.share_system_specs,
+            guard.preferences.os_agent_enabled,
         )
     };
 
@@ -1370,6 +1455,15 @@ async fn send_chat_message(
             system_prompt.push_str(&format!("\n[System Specs] {s}"));
         }
     }
+    if os_agent_on {
+        system_prompt.push_str(agent::AGENT_SYSTEM_INSTRUCTIONS);
+        if let Ok(wins) = tokio::task::spawn_blocking(agent::list_visible_windows_os).await {
+            if !wins.is_empty() {
+                let sample = wins.into_iter().take(12).collect::<Vec<_>>().join(" | ");
+                system_prompt.push_str(&format!("\n[Open Windows] {sample}"));
+            }
+        }
+    }
 
     let chat_req = ChatRequest {
         system_prompt,
@@ -1433,13 +1527,82 @@ async fn send_chat_message(
                 let _ = app_for_task.emit(
                     EVENT_AI_CHUNK,
                     AiChunkEvent {
-                        request_id: req_id_for_task,
+                        request_id: req_id_for_task.clone(),
                         conversation_id: conv_id_for_task,
                         delta: String::new(),
                         done: true,
                         error: None,
                     },
                 );
+
+                // Execute any <orion_action>{...}</orion_action> directives emitted by Orion
+                // while animating the Orion AI Cursor across each step.
+                if os_agent_on {
+                    let actions = agent::extract_agent_actions(&full_text);
+                    let total = actions.len();
+                    if total > 0 {
+                        let is_privacy_paused = {
+                            let guard = state_for_task.inner.read().await;
+                            guard.privacy_guard_paused
+                                && guard.preferences.auto_privacy_protect
+                                && !guard.is_allow_once_active()
+                        };
+                        let (sw, sh) = primary_screen_logical_size(&app_for_task);
+                        for (idx, act) in actions.into_iter().enumerate() {
+                            let label = act.display_label();
+                            if is_privacy_paused {
+                                let _ = app_for_task.emit(
+                                    agent::EVENT_AGENT_ACTION,
+                                    agent::AgentActionResultEvent {
+                                        request_id: req_id_for_task.clone(),
+                                        step: idx + 1,
+                                        total,
+                                        label,
+                                        ok: false,
+                                        output: "Diblokir oleh Auto-Privacy Protect (jendela sensitif).".to_string(),
+                                    },
+                                );
+                                continue;
+                            }
+                            let (cx, cy) = act.target_coords().unwrap_or((sw * 0.72, sh * 0.30));
+                            {
+                                let mut guard = state_for_task.inner.write().await;
+                                guard.cursor_x = cx.clamp(32.0, (sw - 96.0).max(32.0));
+                                guard.cursor_y = cy.clamp(32.0, (sh - 64.0).max(32.0));
+                                guard.cursor_mode = CursorMode::Pointing;
+                                guard.cursor_hint = Some(label.clone());
+                            }
+                            state_for_task.emit_cursor(&app_for_task).await;
+
+                            let exec_res =
+                                tokio::task::spawn_blocking(move || agent::execute_action(&act))
+                                    .await
+                                    .unwrap_or_else(|e| Err(e.to_string()));
+                            let (ok, output) = match exec_res {
+                                Ok(o) => (true, o),
+                                Err(e) => (false, e),
+                            };
+                            let _ = app_for_task.emit(
+                                agent::EVENT_AGENT_ACTION,
+                                agent::AgentActionResultEvent {
+                                    request_id: req_id_for_task.clone(),
+                                    step: idx + 1,
+                                    total,
+                                    label,
+                                    ok,
+                                    output,
+                                },
+                            );
+                        }
+                        {
+                            let mut guard = state_for_task.inner.write().await;
+                            guard.cursor_mode = CursorMode::Idle;
+                            guard.cursor_hint = Some("Aksi selesai ✓".to_string());
+                        }
+                        state_for_task.emit_cursor(&app_for_task).await;
+                    }
+                }
+
                 state_for_task.set_activity(&app_for_task, None, None).await;
             }
             Err(err) => {
@@ -1872,6 +2035,8 @@ pub fn run() {
             toggle_voice_listening,
             toggle_auto_privacy,
             toggle_ai_cursor,
+            toggle_os_agent,
+            execute_agent_action,
             get_cursor_state,
             get_cursors_snapshot,
             set_max_ai_cursors,

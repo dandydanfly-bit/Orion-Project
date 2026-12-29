@@ -41,8 +41,8 @@ function MiniSwitch({
       onClick={() => onChange(!checked)}
       className="w-10 h-6 rounded-full p-0.5 transition-all shrink-0 cursor-pointer border-0"
       style={{
-        background: checked ? "var(--ui-accent-grad)" : "var(--ui-switch-off)",
-        boxShadow: checked ? "0 2px 10px rgba(46, 144, 250, 0.32)" : "inset 0 1px 2px rgba(0, 0, 0, 0.16)",
+        background: checked ? "var(--ui-success)" : "var(--ui-switch-off)",
+        boxShadow: checked ? "0 2px 8px rgba(16, 185, 129, 0.30)" : "inset 0 1px 2px rgba(0, 0, 0, 0.16)",
       }}
     >
       <span
@@ -251,7 +251,7 @@ export function OnboardingApp() {
                         : isDone
                           ? "var(--ui-success)"
                           : "var(--ui-switch-off)",
-                      color: isCurrent || isDone ? "#ffffff" : "var(--orion-text-secondary)",
+                      color: isCurrent ? "var(--ui-bg-solid)" : isDone ? "#ffffff" : "var(--orion-text-secondary)",
                     }}
                   >
                     {isDone ? "✓" : item.id}
@@ -517,7 +517,7 @@ export function OnboardingApp() {
                       className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-bold shrink-0"
                       style={{
                         background: active ? "var(--ui-accent-grad)" : "var(--ui-switch-off)",
-                        color: active ? "#ffffff" : "var(--orion-text-secondary)",
+                        color: active ? "var(--ui-bg-solid)" : "var(--orion-text-secondary)",
                       }}
                     >
                       {active ? "✓" : "+"}

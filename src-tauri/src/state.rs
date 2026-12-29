@@ -215,6 +215,10 @@ pub struct OrionPreferences {
     pub max_ai_cursors: u8,
     #[serde(default = "default_true")]
     pub share_system_specs: bool,
+    #[serde(default = "default_true")]
+    pub os_agent_enabled: bool,
+    #[serde(default = "default_true")]
+    pub proactive_cursor_enabled: bool,
 }
 
 impl Default for OrionPreferences {
@@ -248,6 +252,8 @@ impl Default for OrionPreferences {
             auto_speak_tts: false,
             max_ai_cursors: 1,
             share_system_specs: true,
+            os_agent_enabled: true,
+            proactive_cursor_enabled: true,
         }
     }
 }
@@ -291,7 +297,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             label: "OpenRouter".to_string(),
             kind: ProviderKind::OpenAiCompat,
             base_url: "https://openrouter.ai/api/v1".to_string(),
-            model: "google/gemini-2.5-flash".to_string(),
+            model: "openrouter/free".to_string(),
             fast_model: None,
         },
         ProviderConfig {
@@ -400,6 +406,8 @@ pub struct AppStateSnapshot {
     pub has_completed_onboarding: bool,
     pub max_ai_cursors: u8,
     pub share_system_specs: bool,
+    pub os_agent_enabled: bool,
+    pub proactive_cursor_enabled: bool,
 }
 
 pub struct CoreState {
@@ -591,6 +599,8 @@ impl CoreState {
             has_completed_onboarding: self.preferences.has_completed_onboarding,
             max_ai_cursors: self.preferences.max_ai_cursors.clamp(1, MAX_AI_CURSORS as u8),
             share_system_specs: self.preferences.share_system_specs,
+            os_agent_enabled: self.preferences.os_agent_enabled,
+            proactive_cursor_enabled: self.preferences.proactive_cursor_enabled,
         }
     }
 }

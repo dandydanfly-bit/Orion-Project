@@ -1,0 +1,921 @@
+//! OS-Level Desktop Agent & Action Engine (`v3.0`).
+//! Enables Orion to control desktop windows, open apps/URLs, move/click the mouse,
+//! type Unicode text/shortcuts, and perform IDE-like workspace operations when directed
+//! via chat, instructions, or voice — while respecting Auto-Privacy Protect & safety guards.
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+pub const EVENT_AGENT_ACTION: &str = "orion://agent-action";
+
+/// Compact capability instructions appended to Orion's system prompt when `os_agent_enabled` is ON.
+pub const AGENT_SYSTEM_INSTRUCTIONS: &str = r#"
+[OS Desktop Agent — AKTIF]
+Kamu MEMILIKI akses kontrol komputer langsung (window, browser, aplikasi, mouse, keyboard, file, terminal).
+Saat pengguna meminta aksi nyata di komputer (lewat ketikan maupun suara), JANGAN bilang kamu tidak punya akses — LANGSUNG eksekusi dengan menyisipkan satu atau lebih blok:
+<orion_action>{"action":"..."}</orion_action>
+
+Daftar aksi yang didukung:
+- Minimize/Maximize/Focus/Close window:
+  <orion_action>{"action":"minimize_window","title":"Antigravity"}</orion_action>
+  <orion_action>{"action":"maximize_window","title":"Chrome"}</orion_action>
+  <orion_action>{"action":"focus_window","title":"Visual Studio Code"}</orion_action>
+  <orion_action>{"action":"close_window","title":"Notepad"}</orion_action>
+  <orion_action>{"action":"list_windows"}</orion_action>
+- Buka aplikasi / URL browser:
+  <orion_action>{"action":"open_app","app":"chrome"}</orion_action>
+  <orion_action>{"action":"open_url","url":"https://youtube.com","browser":"chrome"}</orion_action>
+- Kontrol Mouse & Keyboard (layar nyata):
+  <orion_action>{"action":"mouse_move","x":640,"y":360}</orion_action>
+  <orion_action>{"action":"mouse_click","x":640,"y":360,"button":"left","double":false}</orion_action>
+  <orion_action>{"action":"scroll","delta":-360}</orion_action>
+  <orion_action>{"action":"type_text","text":"Halo dunia"}</orion_action>
+  <orion_action>{"action":"press_keys","keys":"Ctrl+L"}</orion_action>
+  <orion_action>{"action":"wait","ms":600}</orion_action>
+- Akses Workspace / IDE (file & terminal):
+  <orion_action>{"action":"list_dir","path":"C:\\Users"}</orion_action>
+  <orion_action>{"action":"read_file","path":"C:\\path\\file.txt"}</orion_action>
+  <orion_action>{"action":"write_file","path":"C:\\path\\file.txt","content":"isi file"}</orion_action>
+  <orion_action>{"action":"run_command","command":"git status"}</orion_action>
+
+Aturan penting:
+1. Tulis JSON valid satu baris di dalam setiap tag <orion_action>...</orion_action>.
+2. Kamu bisa menggabungkan beberapa aksi berurutan (misal minimize Antigravity lalu buka YouTube di Chrome).
+3. Jelaskan secara sangat singkat kepada pengguna aksi apa yang sedang kamu jalankan.
+"#;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AgentAction {
+    MinimizeWindow {
+        #[serde(default)]
+        title: Option<String>,
+    },
+    MaximizeWindow {
+        #[serde(default)]
+        title: Option<String>,
+    },
+    FocusWindow {
+        title: String,
+    },
+    CloseWindow {
+        title: String,
+    },
+    ListWindows,
+    OpenUrl {
+        url: String,
+        #[serde(default)]
+        browser: Option<String>,
+    },
+    OpenApp {
+        app: String,
+        #[serde(default)]
+        args: Option<Vec<String>>,
+    },
+    MouseMove {
+        x: i32,
+        y: i32,
+    },
+    MouseClick {
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        #[serde(default)]
+        button: Option<String>,
+        #[serde(default)]
+        double: Option<bool>,
+    },
+    Scroll {
+        delta: i32,
+    },
+    TypeText {
+        text: String,
+    },
+    PressKeys {
+        keys: String,
+    },
+    ReadFile {
+        path: String,
+    },
+    WriteFile {
+        path: String,
+        content: String,
+    },
+    ListDir {
+        path: String,
+    },
+    RunCommand {
+        command: String,
+        #[serde(default)]
+        cwd: Option<String>,
+    },
+    Wait {
+        ms: u64,
+    },
+}
+
+impl AgentAction {
+    /// Human-readable short label for the Pill execution card & Orion cursor hint.
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::MinimizeWindow { title } => match title {
+                Some(t) if !t.trim().is_empty() => format!("Minimize \"{t}\""),
+                _ => "Minimize jendela aktif".to_string(),
+            },
+            Self::MaximizeWindow { title } => match title {
+                Some(t) if !t.trim().is_empty() => format!("Maximize \"{t}\""),
+                _ => "Maximize jendela aktif".to_string(),
+            },
+            Self::FocusWindow { title } => format!("Fokus ke \"{title}\""),
+            Self::CloseWindow { title } => format!("Tutup \"{title}\""),
+            Self::ListWindows => "Daftar jendela aktif".to_string(),
+            Self::OpenUrl { url, browser } => match browser {
+                Some(b) if !b.trim().is_empty() => format!("Buka {url} ({b})"),
+                _ => format!("Buka {url}"),
+            },
+            Self::OpenApp { app, .. } => format!("Buka aplikasi {app}"),
+            Self::MouseMove { x, y } => format!("Geser kursor ke ({x}, {y})"),
+            Self::MouseClick { x, y, double, .. } => {
+                let kind = if double.unwrap_or(false) {
+                    "Klik ganda"
+                } else {
+                    "Klik"
+                };
+                match (x, y) {
+                    (Some(cx), Some(cy)) => format!("{kind} di ({cx}, {cy})"),
+                    _ => format!("{kind} di posisi kursor"),
+                }
+            }
+            Self::Scroll { delta } => {
+                if *delta >= 0 {
+                    "Scroll ke atas".to_string()
+                } else {
+                    "Scroll ke bawah".to_string()
+                }
+            }
+            Self::TypeText { text } => {
+                let short: String = text.chars().take(28).collect();
+                format!("Ketik \"{short}\"")
+            }
+            Self::PressKeys { keys } => format!("Tekan {keys}"),
+            Self::ReadFile { path } => format!("Baca {path}"),
+            Self::WriteFile { path, .. } => format!("Tulis {path}"),
+            Self::ListDir { path } => format!("Isi folder {path}"),
+            Self::RunCommand { command, .. } => {
+                let short: String = command.chars().take(36).collect();
+                format!("Jalankan: {short}")
+            }
+            Self::Wait { ms } => format!("Tunggu {ms}ms"),
+        }
+    }
+
+    /// Optional screen coordinates so Orion's visual cursor glides straight to the target.
+    pub fn target_coords(&self) -> Option<(f64, f64)> {
+        match self {
+            Self::MouseMove { x, y } => Some((*x as f64, *y as f64)),
+            Self::MouseClick {
+                x: Some(x),
+                y: Some(y),
+                ..
+            } => Some((*x as f64, *y as f64)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentActionResultEvent {
+    pub request_id: String,
+    pub step: usize,
+    pub total: usize,
+    pub label: String,
+    pub ok: bool,
+    pub output: String,
+}
+
+/// Extracts all valid `<orion_action>{...}</orion_action>` directives from an assistant reply.
+pub fn extract_agent_actions(text: &str) -> Vec<AgentAction> {
+    let mut actions = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<orion_action>") {
+        let after_start = &rest[start + "<orion_action>".len()..];
+        let Some(end) = after_start.find("</orion_action>") else {
+            break;
+        };
+        let raw = after_start[..end]
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+        if let Ok(action) = serde_json::from_str::<AgentAction>(raw) {
+            actions.push(action);
+            if actions.len() >= 12 {
+                break; // Hard cap per turn to prevent runaway loops.
+            }
+        }
+        rest = &after_start[end + "</orion_action>".len()..];
+    }
+    actions
+}
+
+/// Validates outbound browser URLs (strictly `https://` or `http://`, no whitespace/control chars).
+pub fn validate_browser_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL tidak valid.".to_string());
+    }
+    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else if !trimmed.contains("://") && trimmed.contains('.') {
+        format!("https://{trimmed}")
+    } else {
+        return Err("Hanya URL http:// atau https:// yang diizinkan.".to_string());
+    };
+    let parsed = reqwest::Url::parse(&normalized).map_err(|_| "Format URL tidak valid.".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed.to_string()),
+        _ => Err("Hanya URL http:// atau https:// yang diizinkan.".to_string()),
+    }
+}
+
+/// Blocks catastrophic OS-wiping commands while allowing normal developer/IDE commands.
+pub fn is_destructive_command(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    const BLOCKED: &[&str] = &[
+        "format ",
+        "diskpart",
+        "bcdedit",
+        "reg delete hklm",
+        "rm -rf /",
+        "rm -rf /*",
+        "del /s /q c:\\windows",
+        "rd /s /q c:\\windows",
+        "remove-item -recurse -force c:\\windows",
+        "cipher /w",
+        "shutdown /s",
+        "shutdown /r",
+        "stop-computer",
+        "restart-computer",
+    ];
+    BLOCKED.iter().any(|b| lower.contains(b))
+}
+
+fn is_protected_system_path(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.starts_with("c:\\windows")
+        || lower.starts_with("c:\\program files")
+        || lower.starts_with("c:\\programdata\\microsoft")
+}
+
+/// Executes a single `AgentAction` on the local OS.
+pub fn execute_action(action: &AgentAction) -> Result<String, String> {
+    match action {
+        AgentAction::Wait { ms } => {
+            std::thread::sleep(Duration::from_millis((*ms).clamp(50, 5000)));
+            Ok(format!("Menunggu {}ms", (*ms).clamp(50, 5000)))
+        }
+        AgentAction::OpenUrl { url, browser } => {
+            let safe_url = validate_browser_url(url)?;
+            open_url_os(&safe_url, browser.as_deref())
+        }
+        AgentAction::OpenApp { app, args } => open_app_os(app, args.as_deref().unwrap_or(&[])),
+        AgentAction::MinimizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Minimize),
+        AgentAction::MaximizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Maximize),
+        AgentAction::FocusWindow { title } => control_window_os(Some(title.as_str()), WindowOp::Focus),
+        AgentAction::CloseWindow { title } => control_window_os(Some(title.as_str()), WindowOp::Close),
+        AgentAction::ListWindows => {
+            let wins = list_visible_windows_os();
+            if wins.is_empty() {
+                Ok("Tidak ada jendela terbuka terdeteksi.".to_string())
+            } else {
+                Ok(wins.into_iter().take(20).collect::<Vec<_>>().join(" | "))
+            }
+        }
+        AgentAction::MouseMove { x, y } => mouse_move_os(*x, *y),
+        AgentAction::MouseClick {
+            x,
+            y,
+            button,
+            double,
+        } => mouse_click_os(
+            *x,
+            *y,
+            button.as_deref().unwrap_or("left"),
+            double.unwrap_or(false),
+        ),
+        AgentAction::Scroll { delta } => mouse_scroll_os(*delta),
+        AgentAction::TypeText { text } => type_unicode_os(text),
+        AgentAction::PressKeys { keys } => press_keys_os(keys),
+        AgentAction::ReadFile { path } => {
+            let p = Path::new(path);
+            let raw = fs::read(p).map_err(|e| format!("Gagal membaca '{path}': {e}"))?;
+            let slice = if raw.len() > 16_384 {
+                &raw[..16_384]
+            } else {
+                &raw[..]
+            };
+            Ok(String::from_utf8_lossy(slice).to_string())
+        }
+        AgentAction::WriteFile { path, content } => {
+            let p = Path::new(path);
+            if is_protected_system_path(p) {
+                return Err("Menulis langsung ke folder sistem Windows diblokir demi keamanan.".to_string());
+            }
+            if let Some(parent) = p.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("Gagal membuat folder: {e}"))?;
+                }
+            }
+            fs::write(p, content).map_err(|e| format!("Gagal menulis '{path}': {e}"))?;
+            Ok(format!("Tersimpan ({} byte) ke {path}", content.len()))
+        }
+        AgentAction::ListDir { path } => {
+            let entries = fs::read_dir(path).map_err(|e| format!("Gagal membuka '{path}': {e}"))?;
+            let mut items = Vec::new();
+            for entry in entries.flatten().take(60) {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let suffix = if entry.path().is_dir() { "/" } else { "" };
+                items.push(format!("{name}{suffix}"));
+            }
+            items.sort();
+            Ok(items.join(", "))
+        }
+        AgentAction::RunCommand { command, cwd } => run_shell_command_os(command, cwd.as_deref()),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WindowOp {
+    Minimize,
+    Maximize,
+    Focus,
+    Close,
+}
+
+#[cfg(target_os = "windows")]
+fn open_url_os(url: &str, browser: Option<&str>) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let browser_key = browser.unwrap_or("").trim().to_ascii_lowercase();
+    let candidates: Vec<&str> = match browser_key.as_str() {
+        "chrome" | "google chrome" => vec![
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            "chrome",
+        ],
+        "edge" | "msedge" | "microsoft edge" => vec![
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            "msedge",
+        ],
+        "firefox" => vec![r"C:\Program Files\Mozilla Firefox\firefox.exe", "firefox"],
+        "brave" => vec![
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
+            "brave",
+        ],
+        _ => Vec::new(),
+    };
+
+    for exe in candidates {
+        if ((!exe.contains('\\')) || Path::new(exe).exists())
+            && std::process::Command::new(exe).arg(url).spawn().is_ok()
+        {
+            return Ok(format!("Dibuka di {browser_key}: {url}"));
+        }
+    }
+
+    // Fallback: Windows shell default browser via Start-Process (no shell injection: passed via env).
+    std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("ORION_TARGET_URL", url)
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:ORION_TARGET_URL"])
+        .spawn()
+        .map_err(|e| format!("Gagal membuka browser: {e}"))?;
+    Ok(format!("Dibuka di browser default: {url}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_url_os(url: &str, _browser: Option<&str>) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(not(target_os = "macos"))]
+    let cmd = "xdg-open";
+    std::process::Command::new(cmd)
+        .arg(url)
+        .spawn()
+        .map_err(|e| format!("Gagal membuka URL: {e}"))?;
+    Ok(format!("Dibuka: {url}"))
+}
+
+#[cfg(target_os = "windows")]
+fn open_app_os(app: &str, args: &[String]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let clean = app.trim();
+    if clean.is_empty() || clean.chars().any(|c| c.is_control() || matches!(c, '&' | '|' | ';' | '`')) {
+        return Err("Nama aplikasi tidak valid.".to_string());
+    }
+
+    let mapped: Vec<&str> = match clean.to_ascii_lowercase().as_str() {
+        "chrome" | "google chrome" => vec![
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            "chrome",
+        ],
+        "edge" | "msedge" | "microsoft edge" => vec![
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            "msedge",
+        ],
+        "vscode" | "code" | "vs code" => vec!["code.cmd", "code"],
+        "notepad" => vec!["notepad.exe"],
+        "calculator" | "calc" => vec!["calc.exe"],
+        "explorer" | "file explorer" => vec!["explorer.exe"],
+        "terminal" | "wt" | "windows terminal" => vec!["wt.exe", "powershell.exe"],
+        "paint" => vec!["mspaint.exe"],
+        _ => vec![clean],
+    };
+
+    for target in mapped {
+        if target.contains('\\') && !Path::new(target).exists() {
+            continue;
+        }
+        if std::process::Command::new(target).args(args).spawn().is_ok() {
+            return Ok(format!("Aplikasi '{clean}' dijalankan."));
+        }
+    }
+
+    // Fallback: Start-Process via env var (prevents command injection).
+    std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("ORION_TARGET_APP", clean)
+        .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:ORION_TARGET_APP"])
+        .spawn()
+        .map_err(|e| format!("Gagal membuka '{clean}': {e}"))?;
+    Ok(format!("Aplikasi '{clean}' dijalankan."))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_app_os(app: &str, args: &[String]) -> Result<String, String> {
+    std::process::Command::new(app.trim())
+        .args(args)
+        .spawn()
+        .map_err(|e| format!("Gagal menjalankan '{app}': {e}"))?;
+    Ok(format!("Aplikasi '{app}' dijalankan."))
+}
+
+#[cfg(target_os = "windows")]
+pub fn list_visible_windows_os() -> Vec<String> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+    };
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) != 0 {
+            let len = GetWindowTextLengthW(hwnd);
+            if len > 0 {
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if copied > 0 {
+                    let title = String::from_utf16_lossy(&buf[..copied as usize]);
+                    let trimmed = title.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with("Orion") {
+                        let out = &mut *(lparam as *mut Vec<String>);
+                        out.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        1
+    }
+
+    let mut titles: Vec<String> = Vec::new();
+    unsafe {
+        EnumWindows(Some(enum_proc), (&mut titles as *mut Vec<String>) as LPARAM);
+    }
+    titles
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_visible_windows_os() -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+fn control_window_os(title_filter: Option<&str>, op: WindowOp) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
+        PostMessageW, SetForegroundWindow, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+        WM_CLOSE,
+    };
+
+    struct SearchCtx {
+        needle: String,
+        matched: Option<(HWND, String)>,
+    }
+
+    unsafe extern "system" fn find_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) != 0 {
+            let len = GetWindowTextLengthW(hwnd);
+            if len > 0 {
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if copied > 0 {
+                    let title = String::from_utf16_lossy(&buf[..copied as usize]);
+                    let ctx = &mut *(lparam as *mut SearchCtx);
+                    if title.to_ascii_lowercase().contains(&ctx.needle)
+                        && !title.starts_with("Orion")
+                    {
+                        ctx.matched = Some((hwnd, title));
+                        return 0; // Stop enumeration on first match.
+                    }
+                }
+            }
+        }
+        1
+    }
+
+    let target = if let Some(needle) = title_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut ctx = SearchCtx {
+            needle: needle.to_ascii_lowercase(),
+            matched: None,
+        };
+        unsafe {
+            EnumWindows(Some(find_proc), (&mut ctx as *mut SearchCtx) as LPARAM);
+        }
+        ctx.matched
+            .ok_or_else(|| format!("Jendela dengan judul '{needle}' tidak ditemukan."))?
+    } else {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_null() {
+            return Err("Tidak ada jendela aktif yang dapat dikontrol.".to_string());
+        }
+        (fg, "jendela aktif".to_string())
+    };
+
+    let (hwnd, matched_title) = target;
+    unsafe {
+        match op {
+            WindowOp::Minimize => {
+                ShowWindow(hwnd, SW_MINIMIZE);
+                Ok(format!("Berhasil minimize '{matched_title}'."))
+            }
+            WindowOp::Maximize => {
+                ShowWindow(hwnd, SW_MAXIMIZE);
+                Ok(format!("Berhasil maximize '{matched_title}'."))
+            }
+            WindowOp::Focus => {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+                Ok(format!("Fokus dipindahkan ke '{matched_title}'."))
+            }
+            WindowOp::Close => {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                Ok(format!("Permintaan tutup dikirim ke '{matched_title}'."))
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn control_window_os(_title_filter: Option<&str>, _op: WindowOp) -> Result<String, String> {
+    Err("Kontrol jendela OS baru didukung pada Windows.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn mouse_move_os(x: i32, y: i32) -> Result<String, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    unsafe {
+        SetCursorPos(x, y);
+    }
+    Ok(format!("Kursor digeser ke ({x}, {y})"))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn mouse_move_os(_x: i32, _y: i32) -> Result<String, String> {
+    Err("Kontrol mouse OS baru didukung pada Windows.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn mouse_click_os(x: Option<i32>, y: Option<i32>, button: &str, double: bool) -> Result<String, String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+
+    if let (Some(cx), Some(cy)) = (x, y) {
+        unsafe {
+            SetCursorPos(cx, cy);
+        }
+        std::thread::sleep(Duration::from_millis(45));
+    }
+
+    let (down_flag, up_flag) = if button.eq_ignore_ascii_case("right") {
+        (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+    } else {
+        (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+    };
+
+    let make_mouse = |flags| INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+
+    let reps = if double { 2 } else { 1 };
+    for _ in 0..reps {
+        let inputs = [make_mouse(down_flag), make_mouse(up_flag)];
+        unsafe {
+            SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32);
+        }
+        if double {
+            std::thread::sleep(Duration::from_millis(55));
+        }
+    }
+
+    Ok("Klik selesai.".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn mouse_click_os(_x: Option<i32>, _y: Option<i32>, _button: &str, _double: bool) -> Result<String, String> {
+    Err("Kontrol mouse OS baru didukung pada Windows.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn mouse_scroll_os(delta: i32) -> Result<String, String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    };
+
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: delta.clamp(-1200, 1200) as u32,
+                dwFlags: MOUSEEVENTF_WHEEL,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe {
+        SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+    }
+    Ok(format!("Scroll ({delta}) selesai."))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn mouse_scroll_os(_delta: i32) -> Result<String, String> {
+    Err("Scroll OS baru didukung pada Windows.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn type_unicode_os(text: &str) -> Result<String, String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    };
+
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(text.len() * 2);
+    for unit in text.encode_utf16() {
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+        inputs.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: 0,
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
+    }
+    if !inputs.is_empty() {
+        unsafe {
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
+        }
+    }
+    Ok(format!("Mengetik {} karakter.", text.chars().count()))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn type_unicode_os(_text: &str) -> Result<String, String> {
+    Err("Pengetikan keyboard OS baru didukung pada Windows.".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn press_keys_os(combo: &str) -> Result<String, String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_BACK,
+        VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN,
+        VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    };
+
+    let mut vks: Vec<u16> = Vec::new();
+    for raw in combo.split('+') {
+        let token = raw.trim().to_ascii_lowercase();
+        let vk = match token.as_str() {
+            "ctrl" | "control" => VK_CONTROL,
+            "alt" | "option" => VK_MENU,
+            "shift" => VK_SHIFT,
+            "win" | "meta" | "super" | "cmd" => VK_LWIN,
+            "enter" | "return" => VK_RETURN,
+            "esc" | "escape" => VK_ESCAPE,
+            "tab" => VK_TAB,
+            "space" => VK_SPACE,
+            "backspace" => VK_BACK,
+            "delete" | "del" => VK_DELETE,
+            "up" => VK_UP,
+            "down" => VK_DOWN,
+            "left" => VK_LEFT,
+            "right" => VK_RIGHT,
+            s if s.len() == 1 => {
+                let b = s.as_bytes()[0].to_ascii_uppercase();
+                if b.is_ascii_alphanumeric() {
+                    b as u16
+                } else {
+                    return Err(format!("Tombol tidak dikenal: '{raw}'"));
+                }
+            }
+            _ => return Err(format!("Tombol tidak dikenal: '{raw}'")),
+        };
+        vks.push(vk);
+    }
+
+    if vks.is_empty() {
+        return Err("Kombinasi tombol kosong.".to_string());
+    }
+
+    let make_key = |vk, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+
+    let mut inputs = Vec::with_capacity(vks.len() * 2);
+    for &vk in &vks {
+        inputs.push(make_key(vk, 0));
+    }
+    for &vk in vks.iter().rev() {
+        inputs.push(make_key(vk, KEYEVENTF_KEYUP));
+    }
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        );
+    }
+    Ok(format!("Shortcut '{combo}' dikirim."))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn press_keys_os(_combo: &str) -> Result<String, String> {
+    Err("Shortcut keyboard OS baru didukung pada Windows.".to_string())
+}
+
+fn run_shell_command_os(command: &str, cwd: Option<&str>) -> Result<String, String> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("Perintah kosong.".to_string());
+    }
+    if is_destructive_command(trimmed) {
+        return Err("Perintah destruktif sistem diblokir demi keamanan.".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = std::process::Command::new("powershell");
+        c.creation_flags(CREATE_NO_WINDOW)
+            .args(["-NoProfile", "-NonInteractive", "-Command", trimmed]);
+        c
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", trimmed]);
+        c
+    };
+
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.current_dir(dir);
+    }
+
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Gagal menjalankan perintah: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = if stderr.trim().is_empty() {
+        stdout.trim().to_string()
+    } else if stdout.trim().is_empty() {
+        stderr.trim().to_string()
+    } else {
+        format!("{}\n{}", stdout.trim(), stderr.trim())
+    };
+    let clipped: String = combined.chars().take(2000).collect();
+    if out.status.success() {
+        Ok(if clipped.is_empty() {
+            "Perintah selesai tanpa output.".to_string()
+        } else {
+            clipped
+        })
+    } else {
+        Err(if clipped.is_empty() {
+            format!("Perintah gagal (exit {:?}).", out.status.code())
+        } else {
+            clipped
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_multiple_orion_action_blocks() {
+        let reply = r#"Siap! Aku minimize Antigravity dan buka YouTube di Chrome.
+<orion_action>{"action":"minimize_window","title":"Antigravity"}</orion_action>
+<orion_action>{"action":"open_url","url":"https://youtube.com","browser":"chrome"}</orion_action>"#;
+        let parsed = extract_agent_actions(reply);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(
+            parsed[0],
+            AgentAction::MinimizeWindow {
+                title: Some("Antigravity".to_string())
+            }
+        );
+        assert_eq!(
+            parsed[1],
+            AgentAction::OpenUrl {
+                url: "https://youtube.com".to_string(),
+                browser: Some("chrome".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn blocks_dangerous_urls_and_destructive_commands() {
+        assert!(validate_browser_url("https://youtube.com").is_ok());
+        assert!(validate_browser_url("youtube.com").is_ok());
+        assert!(validate_browser_url("file:///C:/Windows/System32").is_err());
+        assert!(validate_browser_url("javascript:alert(1)").is_err());
+
+        assert!(is_destructive_command("format C: /fs:ntfs"));
+        assert!(is_destructive_command("rm -rf /"));
+        assert!(!is_destructive_command("git status"));
+    }
+
+    #[test]
+    fn enumerates_real_desktop_windows_safely() {
+        let _ = list_visible_windows_os();
+    }
+}

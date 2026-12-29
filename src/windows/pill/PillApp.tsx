@@ -8,11 +8,13 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
+  onAgentAction,
   onAiChunk,
   onPillPrefill,
   onPreferencesUpdated,
   onStatusChanged,
   orionIpc,
+  type AgentActionResultEvent,
   type AppStateSnapshot,
   type Attachment,
   type ConversationSummary,
@@ -24,6 +26,13 @@ import { speakText, stopSpeaking } from "./tts";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_DOM_MESSAGES = 16;
+
+function stripOrionActions(raw: string): string {
+  return raw
+    .replace(/<orion_action>[\s\S]*?<\/orion_action>/g, "")
+    .replace(/<orion_action>[\s\S]*$/g, "")
+    .trim();
+}
 
 function fileToAttachment(file: File): Promise<Attachment> {
   return new Promise((resolve, reject) => {
@@ -64,6 +73,7 @@ export function PillApp() {
   const [transcribing, setTranscribing] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
+  const [agentActions, setAgentActions] = useState<AgentActionResultEvent[]>([]);
 
   const activeReqRef = useRef<string | null>(null);
   const streamingBufferRef = useRef("");
@@ -94,6 +104,7 @@ export function PillApp() {
     let unlistenStatus: (() => void) | undefined;
     let unlistenPrefs: (() => void) | undefined;
     let unlistenPrefill: (() => void) | undefined;
+    let unlistenAgent: (() => void) | undefined;
 
     void onAiChunk((chunk) => {
       if (activeReqRef.current && chunk.request_id !== activeReqRef.current) {
@@ -133,7 +144,7 @@ export function PillApp() {
           );
           if (autoSpeakRef.current) {
             setSpeaking(true);
-            const ok = speakText(finalContent, () => setSpeaking(false));
+            const ok = speakText(stripOrionActions(finalContent), () => setSpeaking(false));
             if (!ok) setSpeaking(false);
           }
         }
@@ -170,11 +181,19 @@ export function PillApp() {
               theme: prefs.theme,
               active_provider_id: prefs.active_provider_id,
               shortcut: prefs.shortcut,
+              os_agent_enabled: prefs.os_agent_enabled,
+              proactive_cursor_enabled: prefs.proactive_cursor_enabled,
             }
           : prev,
       );
     }).then((fn) => {
       unlistenPrefs = fn;
+    });
+
+    void onAgentAction((ev) => {
+      setAgentActions((prev) => [...prev.slice(-11), ev]);
+    }).then((fn) => {
+      unlistenAgent = fn;
     });
 
     void onPillPrefill((prompt) => {
@@ -203,6 +222,7 @@ export function PillApp() {
       unlistenStatus?.();
       unlistenPrefs?.();
       unlistenPrefill?.();
+      unlistenAgent?.();
     };
   }, []);
 
@@ -435,6 +455,7 @@ export function PillApp() {
     setMessages([]);
     setStreamingText("");
     setError(null);
+    setAgentActions([]);
     setAttachments([]);
     setHistoryOpen(false);
     setStreaming(false);
@@ -486,6 +507,25 @@ export function PillApp() {
           style={orbStyle}
           title={`Provider: ${appState?.active_provider_id ?? "gemini"}`}
         />
+
+        <button
+          type="button"
+          onClick={() =>
+            void orionIpc.toggleOsAgent().then((s) => setAppState(s)).catch(() => {})
+          }
+          className={`orion-icon-btn ${appState?.os_agent_enabled !== false ? "orion-icon-btn-active" : ""}`}
+          title={
+            appState?.os_agent_enabled !== false
+              ? "OS Desktop Agent: ON (Orion bisa kontrol window, browser, mouse, keyboard & file)"
+              : "OS Desktop Agent: OFF (hanya chat)"
+          }
+          aria-label="Toggle OS Desktop Agent"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" y1="19" x2="20" y2="19" />
+          </svg>
+        </button>
 
         <button
           type="button"
@@ -751,7 +791,7 @@ export function PillApp() {
                       )}
                     </div>
                   ) : (
-                    <MarkdownView content={msg.content} />
+                    <MarkdownView content={stripOrionActions(msg.content) || "Menjalankan aksi OS…"} />
                   )}
                 </div>
               ))}
@@ -765,13 +805,48 @@ export function PillApp() {
                   }}
                 >
                   {streamingText ? (
-                    <MarkdownView content={streamingText} streaming />
+                    <MarkdownView
+                      content={stripOrionActions(streamingText) || "Menyiapkan aksi komputer…"}
+                      streaming
+                    />
                   ) : (
                     <span className="text-xs orion-muted inline-flex items-center gap-2">
                       <span className="w-2 h-2 rounded-full orion-orb animate-pulse" />
                       Orion sedang berpikir…
                     </span>
                   )}
+                </div>
+              )}
+
+              {agentActions.length > 0 && (
+                <div
+                  className="w-full px-3 py-2.5 rounded-xl border flex flex-col gap-1.5"
+                  style={{
+                    background: "var(--ui-sidebar)",
+                    borderColor: "var(--ui-border-strong)",
+                  }}
+                >
+                  <div className="text-[10px] uppercase tracking-wider font-semibold orion-tertiary">
+                    OS Desktop Agent · Eksekusi Langsung
+                  </div>
+                  {agentActions.map((act, i) => (
+                    <div
+                      key={`${act.request_id}-${act.step}-${i}`}
+                      className="flex items-start justify-between gap-2 text-[11.5px] px-2.5 py-1.5 rounded-lg border"
+                      style={{
+                        background: act.ok ? "var(--ui-success-soft)" : "var(--ui-danger-soft)",
+                        borderColor: act.ok ? "var(--ui-success-border)" : "var(--ui-danger-border)",
+                        color: act.ok ? "var(--ui-success-text)" : "var(--ui-danger-text)",
+                      }}
+                    >
+                      <span className="font-medium">
+                        {act.ok ? "✓" : "✗"} {act.label}
+                      </span>
+                      <span className="text-[10.5px] opacity-85 truncate max-w-[46%]" title={act.output}>
+                        {act.output}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               )}
 

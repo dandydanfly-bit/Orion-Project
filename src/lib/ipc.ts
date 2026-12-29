@@ -56,6 +56,8 @@ export interface OrionPreferences {
   auto_speak_tts: boolean;
   max_ai_cursors: number;
   share_system_specs: boolean;
+  os_agent_enabled: boolean;
+  proactive_cursor_enabled: boolean;
 }
 
 export interface AppStateSnapshot {
@@ -76,6 +78,8 @@ export interface AppStateSnapshot {
   has_completed_onboarding: boolean;
   max_ai_cursors: number;
   share_system_specs: boolean;
+  os_agent_enabled: boolean;
+  proactive_cursor_enabled: boolean;
 }
 
 export interface CursorAgent {
@@ -225,6 +229,15 @@ export interface StatusChangedEvent {
   ai_cursor_enabled: boolean;
 }
 
+export interface AgentActionResultEvent {
+  request_id: string;
+  step: number;
+  total: number;
+  label: string;
+  ok: boolean;
+  output: string;
+}
+
 export const ORION_EVENTS = {
   STATUS_CHANGED: "orion://status-changed",
   AI_CHUNK: "orion://ai-chunk",
@@ -234,6 +247,7 @@ export const ORION_EVENTS = {
   PROACTIVE_OFFER: "orion://proactive-offer",
   PILL_PREFILL: "orion://pill-prefill",
   VOICE_TRANSCRIPT: "orion://voice-transcript",
+  AGENT_ACTION: "orion://agent-action",
 } as const;
 
 export const orionIpc = {
@@ -248,6 +262,7 @@ export const orionIpc = {
   toggleVoiceListening: () => invoke<AppStateSnapshot>("toggle_voice_listening"),
   toggleAutoPrivacy: () => invoke<AppStateSnapshot>("toggle_auto_privacy"),
   toggleAiCursor: () => invoke<AppStateSnapshot>("toggle_ai_cursor"),
+  toggleOsAgent: () => invoke<AppStateSnapshot>("toggle_os_agent"),
   getCursorState: () => invoke<CursorUpdateEvent>("get_cursor_state"),
   getCursorsSnapshot: () => invoke<CursorAgent[]>("get_cursors_snapshot"),
   setMaxAiCursors: (count: number) =>
@@ -371,4 +386,10 @@ export function onProactiveOffer(
 
 export function onPillPrefill(handler: (prompt: string) => void): Promise<UnlistenFn> {
   return listen<string>(ORION_EVENTS.PILL_PREFILL, (e) => handler(e.payload));
+}
+
+export function onAgentAction(
+  handler: (event: AgentActionResultEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<AgentActionResultEvent>(ORION_EVENTS.AGENT_ACTION, (e) => handler(e.payload));
 }

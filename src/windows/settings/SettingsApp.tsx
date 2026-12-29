@@ -117,9 +117,9 @@ function Toggle({
         onClick={() => onChange(!checked)}
         className="w-10 h-6 rounded-full p-0.5 transition-all shrink-0 cursor-pointer border-0"
         style={{
-          background: checked ? "var(--ui-accent-grad)" : "var(--ui-switch-off)",
+          background: checked ? "var(--ui-success)" : "var(--ui-switch-off)",
           boxShadow: checked
-            ? "0 2px 10px rgba(46, 144, 250, 0.32)"
+            ? "0 2px 8px rgba(16, 185, 129, 0.30)"
             : "inset 0 1px 2px rgba(0, 0, 0, 0.16)",
         }}
       >
@@ -493,7 +493,7 @@ export function SettingsApp() {
                     className="w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0"
                     style={{
                       background: active ? "var(--ui-accent-grad)" : "var(--ui-card)",
-                      color: active ? "#ffffff" : "var(--orion-text-secondary)",
+                      color: active ? "var(--ui-bg-solid)" : "var(--orion-text-secondary)",
                       border: active ? "none" : "1px solid var(--ui-border)",
                     }}
                   >
@@ -528,7 +528,7 @@ export function SettingsApp() {
                 className="w-1.5 h-1.5 rounded-full"
                 style={{ background: "var(--ui-success)" }}
               />
-              <span>Orion v2.0</span>
+              <span>Orion v3.0</span>
             </div>
             <span className="orion-tertiary text-[9.5px] font-mono">
               {prefs?.theme ?? "auto"}
@@ -597,6 +597,22 @@ export function SettingsApp() {
                     hint="Kursor multiplayer click-through bernama Orion berdampingan dengan mouse aslimu."
                     checked={prefs.ai_cursor_enabled}
                     onChange={(v) => void savePrefs({ ai_cursor_enabled: v })}
+                  />
+                </div>
+                <div className="border-t orion-divider">
+                  <Toggle
+                    label="Kursor Orion Aktif & Inisiatif"
+                    hint="Kursor Orion berpatroli halus di tepi layar dan menawarkan rekomendasi sesuai aplikasi yang sedang dibuka."
+                    checked={prefs.proactive_cursor_enabled ?? true}
+                    onChange={(v) => void savePrefs({ proactive_cursor_enabled: v })}
+                  />
+                </div>
+                <div className="border-t orion-divider">
+                  <Toggle
+                    label="OS Desktop Agent (Kontrol Komputer & IDE)"
+                    hint="Izinkan Orion mengontrol jendela, membuka browser/URL, menggerakkan mouse/keyboard, dan mengakses workspace lewat ketikan maupun suara."
+                    checked={prefs.os_agent_enabled ?? true}
+                    onChange={(v) => void savePrefs({ os_agent_enabled: v })}
                   />
                 </div>
               </section>
