@@ -41,7 +41,6 @@ function highlightCode(code: string, lang: string): ReactNode[] {
     if (token.startsWith("//") || token.startsWith("/*") || (isHashComment && token.startsWith("#"))) {
       cls = "tok-cmt";
     } else if (token.startsWith("#") && !isHashComment) {
-      // Rust attributes/macros or C preprocessor directives
       cls = "tok-kw";
     } else if (
       (token.startsWith('"') && token.endsWith('"')) ||
@@ -104,17 +103,21 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           color: "var(--orion-text-secondary)",
         }}
       >
-        <span className="font-mono uppercase tracking-wider">{lang || "code"}</span>
+        <span className="font-mono uppercase tracking-wider font-medium">
+          {lang || "code"}
+        </span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="px-2 py-0.5 rounded-md border border-white/15 hover:bg-white/10 transition-colors text-[var(--orion-text-primary)]"
+          className={`orion-btn !py-0.5 !px-2 !text-[10.5px] !rounded-md ${
+            copied ? "orion-btn-success" : ""
+          }`}
         >
           {copied ? "Copied ✓" : "Copy"}
         </button>
       </div>
       <pre
-        className="p-3 overflow-x-auto text-[12px] leading-relaxed select-text"
+        className="orion-scroll p-3 overflow-x-auto text-[12px] leading-relaxed select-text"
         style={{ color: "var(--code-text)" }}
       >
         <code>{highlightCode(code, lang)}</code>
@@ -187,7 +190,8 @@ function renderInline(text: string): ReactNode[] {
               href={href}
               target="_blank"
               rel="noreferrer"
-              className="underline decoration-[#0a84ff]/60 text-[#3898ff] hover:opacity-85"
+              className="underline hover:opacity-80"
+              style={{ color: "var(--ui-accent-text)" }}
             >
               {linkMatch[1]}
             </a>,
@@ -226,7 +230,6 @@ function parseMarkdown(source: string): Block[] {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Fenced code block (supports unclosed blocks while streaming)
     const fence = /^```([\w+-]*)\s*$/.exec(line);
     if (fence) {
       const lang = fence[1] ?? "";
@@ -332,21 +335,28 @@ function parseMarkdown(source: string): Block[] {
   return blocks;
 }
 
-export function MarkdownView({ content }: { content: string }) {
+export function MarkdownView({
+  content,
+  streaming = false,
+}: {
+  content: string;
+  streaming?: boolean;
+}) {
   const blocks = parseMarkdown(content);
 
   return (
     <div className="orion-md flex flex-col gap-1.5 text-[13px] leading-relaxed select-text">
       {blocks.map((block, idx) => {
+        const isLast = idx === blocks.length - 1;
         switch (block.kind) {
           case "code":
             return <CodeBlock key={idx} lang={block.lang} code={block.code} />;
           case "heading": {
             const size =
               block.level === 1
-                ? "text-[15.5px] font-semibold mt-1"
+                ? "text-[15.5px] font-semibold mt-1 tracking-tight"
                 : block.level === 2
-                  ? "text-[14px] font-semibold mt-1"
+                  ? "text-[14px] font-semibold mt-1 tracking-tight"
                   : "text-[13px] font-semibold mt-0.5";
             return (
               <div key={idx} className={size}>
@@ -358,7 +368,12 @@ export function MarkdownView({ content }: { content: string }) {
             return (
               <blockquote
                 key={idx}
-                className="m-0 pl-3 py-0.5 border-l-2 border-[#0a84ff]/60 italic text-[var(--orion-text-secondary)]"
+                className="m-0 pl-3 py-1 rounded-r-lg border-l-2 italic"
+                style={{
+                  borderColor: "var(--orion-accent)",
+                  background: "var(--ui-card)",
+                  color: "var(--orion-text-secondary)",
+                }}
               >
                 {renderInline(block.text)}
               </blockquote>
@@ -380,15 +395,29 @@ export function MarkdownView({ content }: { content: string }) {
               </ol>
             );
           case "hr":
-            return <hr key={idx} className="border-0 h-px bg-white/15 my-1.5" />;
+            return (
+              <hr
+                key={idx}
+                className="border-0 h-px my-1.5"
+                style={{ background: "var(--ui-border-strong)" }}
+              />
+            );
           case "table":
             return (
-              <div key={idx} className="overflow-x-auto my-1 rounded-lg border border-white/10">
+              <div
+                key={idx}
+                className="orion-scroll overflow-x-auto my-1 rounded-xl border"
+                style={{ borderColor: "var(--ui-border)" }}
+              >
                 <table className="w-full border-collapse text-[12px]">
                   <thead>
-                    <tr className="bg-white/5">
+                    <tr style={{ background: "var(--ui-card)" }}>
                       {block.header.map((h, j) => (
-                        <th key={j} className="px-2.5 py-1.5 text-left font-semibold border-b border-white/10">
+                        <th
+                          key={j}
+                          className="px-2.5 py-1.5 text-left font-semibold border-b"
+                          style={{ borderColor: "var(--ui-border)" }}
+                        >
                           {renderInline(h)}
                         </th>
                       ))}
@@ -396,7 +425,11 @@ export function MarkdownView({ content }: { content: string }) {
                   </thead>
                   <tbody>
                     {block.rows.map((r, ri) => (
-                      <tr key={ri} className="border-b border-white/5 last:border-0">
+                      <tr
+                        key={ri}
+                        className="border-b last:border-0"
+                        style={{ borderColor: "var(--ui-border)" }}
+                      >
                         {r.map((cell, ci) => (
                           <td key={ci} className="px-2.5 py-1.5">
                             {renderInline(cell)}
@@ -412,6 +445,7 @@ export function MarkdownView({ content }: { content: string }) {
             return (
               <p key={idx} className="m-0 whitespace-pre-wrap">
                 {renderInline(block.text)}
+                {streaming && isLast && <span className="stream-caret" />}
               </p>
             );
         }

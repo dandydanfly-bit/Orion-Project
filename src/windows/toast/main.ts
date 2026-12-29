@@ -1,14 +1,26 @@
-import { onProactiveOffer, orionIpc, type ProactiveOfferEvent } from "../../lib/ipc";
+import {
+  onPreferencesUpdated,
+  onProactiveOffer,
+  orionIpc,
+  type ProactiveOfferEvent,
+} from "../../lib/ipc";
+import { applyTheme } from "../../lib/theme";
 
 const titleEl = document.getElementById("toast-title") as HTMLElement | null;
 const msgEl = document.getElementById("toast-msg") as HTMLElement | null;
+const progressEl = document.getElementById("toast-progress") as HTMLElement | null;
 
 let currentPrompt = "Tolong bantu analisis error yang sedang aku buka.";
 let dismissTimer: number | undefined;
 
 function scheduleAutoDismiss() {
   if (dismissTimer) window.clearTimeout(dismissTimer);
-  // Auto-dismiss after 7 seconds per UI_UX_SPEC.md §2.4 so Orion never feels intrusive.
+  if (progressEl) {
+    progressEl.classList.remove("running");
+    // Trigger reflow so the 7-second bar restarts cleanly on consecutive offers.
+    void progressEl.offsetWidth;
+    progressEl.classList.add("running");
+  }
   dismissTimer = window.setTimeout(() => {
     void orionIpc.dismissProactiveToast();
   }, 7000);
@@ -37,6 +49,13 @@ document.getElementById("btn-close")?.addEventListener("click", () => {
 });
 
 async function init() {
+  try {
+    const snap = await orionIpc.getAppState();
+    applyTheme(snap.theme);
+  } catch {
+    // Follow OS default when backend isn't ready yet.
+  }
+  await onPreferencesUpdated((prefs) => applyTheme(prefs.theme));
   await onProactiveOffer(showOffer);
 }
 

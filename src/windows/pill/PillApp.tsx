@@ -22,8 +22,8 @@ import { applyTheme } from "../../lib/theme";
 import { MarkdownView } from "./MarkdownView";
 import { speakText, stopSpeaking } from "./tts";
 
-const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024; // 8 MB safety cap per dropped file
-const MAX_DOM_MESSAGES = 16; // RAM-first cap honoring ARCHITECTURE.md §4
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_DOM_MESSAGES = 16;
 
 function fileToAttachment(file: File): Promise<Attachment> {
   return new Promise((resolve, reject) => {
@@ -212,7 +212,6 @@ export function PillApp() {
     }
   }, [streamingText, messages.length, streaming]);
 
-  // Dynamically resize the Pill window so transparent empty space never blocks clicks.
   useEffect(() => {
     const hasPanel = Boolean(
       historyOpen || messages.length > 0 || streamingText || error || streaming,
@@ -234,9 +233,7 @@ export function PillApp() {
   async function toggleHistory() {
     const next = !historyOpen;
     setHistoryOpen(next);
-    if (next) {
-      await refreshConversations();
-    }
+    if (next) await refreshConversations();
   }
 
   async function selectConversation(id: string) {
@@ -431,9 +428,7 @@ export function PillApp() {
   function handleNewChat() {
     stopSpeaking();
     setSpeaking(false);
-    if (streaming) {
-      void handleStop();
-    }
+    if (streaming) void handleStop();
     activeReqRef.current = null;
     streamingBufferRef.current = "";
     setConversationId(null);
@@ -446,14 +441,17 @@ export function PillApp() {
     inputRef.current?.focus();
   }
 
-  const orbColor =
+  const orbStyle =
     appState?.status === "offline"
-      ? "bg-[#ff453a]"
+      ? { background: "var(--ui-danger)", boxShadow: "0 0 12px var(--ui-danger)" }
       : appState?.status === "snooze" || appState?.status === "privacy_paused"
-        ? "bg-[#636366]"
+        ? { background: "var(--status-paused)" }
         : streaming || appState?.status === "thinking" || appState?.status === "listening"
-          ? "bg-[#0a84ff] animate-pulse scale-110 shadow-[0_0_12px_rgba(10,132,255,0.9)]"
-          : "bg-gradient-to-br from-[#64b5ff] to-[#b388ff]";
+          ? {
+              background: "var(--ui-accent-grad)",
+              boxShadow: "0 0 14px rgba(46, 144, 250, 0.85)",
+            }
+          : undefined;
 
   const showPanel = Boolean(
     historyOpen || messages.length > 0 || streamingText || error || streaming,
@@ -468,29 +466,34 @@ export function PillApp() {
     >
       <form
         onSubmit={submitPrompt}
-        className={`orion-glass flex items-center gap-2 px-3.5 h-[54px] shrink-0 transition-all ${
-          dragging
-            ? "ring-2 ring-[#0a84ff] shadow-[0_0_24px_rgba(10,132,255,0.45)]"
-            : ""
-        }`}
-        style={{ borderRadius: "var(--radius-pill)" }}
+        className="orion-glass flex items-center gap-2 px-3.5 h-[56px] shrink-0 transition-all"
+        style={{
+          borderRadius: "var(--radius-pill)",
+          borderColor: dragging ? "var(--orion-accent)" : undefined,
+          boxShadow: dragging
+            ? "0 0 0 2px var(--ui-accent-soft), 0 0 28px rgba(46, 144, 250, 0.42)"
+            : undefined,
+        }}
       >
         <div
-          className={`w-3.5 h-3.5 rounded-full shrink-0 transition-all ${orbColor}`}
+          className={`w-3.5 h-3.5 rounded-full shrink-0 transition-transform ${
+            !orbStyle ? "orion-orb" : ""
+          } ${
+            streaming || appState?.status === "thinking" || appState?.status === "listening"
+              ? "animate-pulse scale-110"
+              : ""
+          }`}
+          style={orbStyle}
           title={`Provider: ${appState?.active_provider_id ?? "gemini"}`}
         />
 
         <button
           type="button"
           onClick={() => setAttachScreen((v) => !v)}
-          className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
-            attachScreen
-              ? "border-[#0a84ff]/50 bg-[#0a84ff]/20 text-[#3898ff]"
-              : "border-transparent text-[var(--orion-text-secondary)] hover:bg-white/10"
-          }`}
+          className={`orion-icon-btn ${attachScreen ? "orion-icon-btn-active" : ""}`}
           title={
             attachScreen
-              ? "Screen Context: ON (aktif penuh di Tahap 4)"
+              ? "Screen Context: ON (menyertakan konteks layar saat bertanya)"
               : "Screen Context: OFF"
           }
           aria-label="Toggle screen context"
@@ -513,7 +516,8 @@ export function PillApp() {
               ? "Lepaskan file/gambar di sini…"
               : "Tanya Orion, geser file, atau paste screenshot…"
           }
-          className="flex-1 bg-transparent outline-none resize-none text-[13.5px] leading-6 text-[var(--orion-text-primary)] placeholder:text-[var(--orion-text-secondary)]"
+          className="flex-1 bg-transparent outline-none resize-none text-[13.5px] leading-6"
+          style={{ color: "var(--orion-text-primary)" }}
           autoFocus
         />
 
@@ -532,11 +536,7 @@ export function PillApp() {
         <button
           type="button"
           onClick={() => void toggleHistory()}
-          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-            historyOpen
-              ? "bg-[#0a84ff]/25 text-[#3898ff]"
-              : "text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10"
-          }`}
+          className={`orion-icon-btn ${historyOpen ? "orion-icon-btn-active" : ""}`}
           title="Riwayat chat lokal (SQLite)"
           aria-label="Toggle history"
         >
@@ -550,7 +550,7 @@ export function PillApp() {
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10 transition-colors shrink-0"
+          className="orion-icon-btn"
           title="Lampirkan file / gambar"
           aria-label="Attach file"
         >
@@ -563,12 +563,12 @@ export function PillApp() {
           type="button"
           onClick={() => void handleVoiceClick()}
           disabled={transcribing}
-          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+          className={`orion-icon-btn ${
             recording
-              ? "bg-[#ff453a]/30 text-[#ff6961] animate-pulse ring-1 ring-[#ff453a]/60"
+              ? "orion-icon-btn-danger animate-pulse"
               : transcribing
-                ? "bg-[#0a84ff]/25 text-[#3898ff] animate-pulse"
-                : "text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10"
+                ? "orion-icon-btn-active animate-pulse"
+                : ""
           }`}
           title={
             recording
@@ -590,7 +590,7 @@ export function PillApp() {
           <button
             type="button"
             onClick={() => void handleStop()}
-            className="h-7 px-2.5 rounded-full bg-[#ff453a]/25 text-[#ff6961] text-[11px] font-medium hover:bg-[#ff453a]/35 transition-colors shrink-0"
+            className="orion-btn orion-btn-danger !py-1 !px-2.5 !rounded-full !text-[11px]"
           >
             Stop
           </button>
@@ -598,7 +598,7 @@ export function PillApp() {
           <button
             type="button"
             onClick={() => void orionIpc.openSettingsWindow()}
-            className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] hover:bg-white/10 transition-colors shrink-0"
+            className="orion-icon-btn"
             title="Settings"
             aria-label="Open settings"
           >
@@ -617,13 +617,15 @@ export function PillApp() {
             return (
               <span
                 key={`${att.file_name}-${idx}`}
-                className="orion-glass inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] text-[var(--orion-text-primary)]"
+                className="orion-glass inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px]"
+                style={{ color: "var(--orion-text-primary)" }}
               >
                 {isImage && (
                   <img
                     src={`data:${att.mime_type};base64,${att.data_base64}`}
                     alt={att.file_name ?? "preview"}
-                    className="w-6 h-6 rounded-md object-cover border border-white/15"
+                    className="w-6 h-6 rounded-md object-cover border"
+                    style={{ borderColor: "var(--ui-border-strong)" }}
                   />
                 )}
                 <span className="max-w-[150px] truncate">{att.file_name ?? att.mime_type}</span>
@@ -632,7 +634,7 @@ export function PillApp() {
                   onClick={() =>
                     setAttachments((prev) => prev.filter((_, i) => i !== idx))
                   }
-                  className="text-[var(--orion-text-secondary)] hover:text-white leading-none px-0.5"
+                  className="orion-muted hover:opacity-100 leading-none px-0.5 bg-transparent border-0 cursor-pointer"
                   aria-label="Hapus lampiran"
                 >
                   ×
@@ -649,74 +651,83 @@ export function PillApp() {
           style={{ borderRadius: "var(--radius-pill-expanded)", maxHeight: "460px" }}
         >
           {historyOpen ? (
-            <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
-              <div className="flex items-center justify-between px-1 pb-1 text-[11px] text-[var(--orion-text-secondary)]">
+            <div className="orion-scroll flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between px-1 pb-1.5 text-[11px] orion-muted">
                 <span>Riwayat Lokal (SQLite — tanpa menyimpan gambar)</span>
                 <button
                   type="button"
                   onClick={handleNewChat}
-                  className="text-[#3898ff] hover:underline"
+                  className="orion-btn orion-btn-soft !py-0.5 !px-2 !text-[10.5px]"
                 >
                   + Chat Baru
                 </button>
               </div>
               {conversations.length === 0 ? (
-                <p className="text-xs text-[var(--orion-text-secondary)] px-1 py-4 text-center m-0">
+                <p className="text-xs orion-muted px-1 py-6 text-center m-0">
                   Belum ada riwayat percakapan.
                 </p>
               ) : (
-                conversations.map((c) => (
-                  <div
-                    key={c.id}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-colors ${
-                      c.id === conversationId
-                        ? "border-[#0a84ff]/50 bg-[#0a84ff]/15"
-                        : "border-transparent hover:bg-white/8"
-                    }`}
-                    style={{
-                      background:
-                        c.id === conversationId ? undefined : "var(--orion-surface-subtle)",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void selectConversation(c.id)}
-                      className="flex-1 text-left bg-transparent border-0 p-0 cursor-pointer"
+                conversations.map((c) => {
+                  const active = c.id === conversationId;
+                  return (
+                    <div
+                      key={c.id}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-colors ${
+                        active ? "orion-chip-active" : "orion-card"
+                      }`}
                     >
-                      <div className="text-[12.5px] font-medium truncate text-[var(--orion-text-primary)]">
-                        {c.title}
-                      </div>
-                      <div className="text-[10.5px] text-[var(--orion-text-secondary)]">
-                        {c.message_count} pesan
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void removeConversation(c.id)}
-                      className="w-6 h-6 rounded-full text-[var(--orion-text-secondary)] hover:text-[#ff453a] hover:bg-white/10 transition-colors"
-                      title="Hapus percakapan"
-                      aria-label="Hapus percakapan"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))
+                      <button
+                        type="button"
+                        onClick={() => void selectConversation(c.id)}
+                        className="flex-1 text-left bg-transparent border-0 p-0 cursor-pointer min-w-0"
+                      >
+                        <div
+                          className="text-[12.5px] font-medium truncate"
+                          style={{ color: "var(--orion-text-primary)" }}
+                        >
+                          {c.title}
+                        </div>
+                        <div className="text-[10.5px] orion-muted">
+                          {c.message_count} pesan
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void removeConversation(c.id)}
+                        className="orion-icon-btn !w-6 !h-6"
+                        title="Hapus percakapan"
+                        aria-label="Hapus percakapan"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })
               )}
             </div>
           ) : (
-            <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-3">
+            <div
+              ref={scrollRef}
+              className="orion-scroll flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-3"
+            >
               {messages.map((msg) => (
                 <div
                   key={msg.id}
                   className={
                     msg.role === "user"
-                      ? "self-end max-w-[88%] px-3 py-2 rounded-2xl rounded-tr-sm text-[12.5px]"
-                      : "w-full"
+                      ? "self-end max-w-[88%] px-3.5 py-2 rounded-2xl rounded-tr-sm text-[12.5px] border"
+                      : "w-full px-3 py-2.5 rounded-xl border"
                   }
                   style={
                     msg.role === "user"
-                      ? { background: "var(--orion-surface-user)" }
-                      : undefined
+                      ? {
+                          background: "var(--orion-surface-user)",
+                          borderColor: "var(--ui-accent-border)",
+                        }
+                      : {
+                          background: "var(--ui-card)",
+                          borderColor: "var(--ui-border)",
+                        }
                   }
                 >
                   {msg.role === "user" ? (
@@ -727,7 +738,11 @@ export function PillApp() {
                           {msg.attachment_names.map((name, idx) => (
                             <span
                               key={`${name}-${idx}`}
-                              className="text-[10px] px-1.5 py-0.5 rounded bg-black/20 opacity-85"
+                              className="text-[10px] px-1.5 py-0.5 rounded-md border"
+                              style={{
+                                background: "var(--ui-input)",
+                                borderColor: "var(--ui-border)",
+                              }}
                             >
                               📎 {name}
                             </span>
@@ -742,11 +757,18 @@ export function PillApp() {
               ))}
 
               {streaming && (
-                <div className="w-full">
+                <div
+                  className="w-full px-3 py-2.5 rounded-xl border"
+                  style={{
+                    background: "var(--ui-card)",
+                    borderColor: "var(--ui-accent-border)",
+                  }}
+                >
                   {streamingText ? (
-                    <MarkdownView content={streamingText} />
+                    <MarkdownView content={streamingText} streaming />
                   ) : (
-                    <span className="text-xs text-[var(--orion-text-secondary)] animate-pulse">
+                    <span className="text-xs orion-muted inline-flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full orion-orb animate-pulse" />
                       Orion sedang berpikir…
                     </span>
                   )}
@@ -754,7 +776,14 @@ export function PillApp() {
               )}
 
               {error && (
-                <div className="text-xs px-3 py-2 rounded-xl bg-[#ff453a]/15 border border-[#ff453a]/35 text-[#ff6961]">
+                <div
+                  className="text-xs px-3 py-2 rounded-xl border"
+                  style={{
+                    background: "var(--ui-danger-soft)",
+                    borderColor: "var(--ui-danger-border)",
+                    color: "var(--ui-danger-text)",
+                  }}
+                >
                   {error}
                 </div>
               )}
@@ -763,17 +792,26 @@ export function PillApp() {
 
           <div
             className="flex items-center justify-between px-3 py-2 border-t text-[11px]"
-            style={{ borderColor: "var(--orion-glass-border)" }}
+            style={{
+              borderColor: "var(--orion-glass-border)",
+              background: "var(--ui-sidebar)",
+            }}
           >
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleNewChat}
-                className="px-2.5 py-1 rounded-lg hover:bg-white/10 text-[var(--orion-text-secondary)] hover:text-[var(--orion-text-primary)] transition-colors"
+                className="orion-btn orion-btn-ghost !py-1 !px-2.5 !text-[11px]"
               >
-                New Chat
+                + New Chat
               </button>
-              <span className="px-2 py-0.5 rounded-full text-[10px] text-[var(--orion-text-secondary)] bg-white/8">
+              <span
+                className="px-2 py-0.5 rounded-full text-[10px] font-medium border orion-muted"
+                style={{
+                  background: "var(--ui-card)",
+                  borderColor: "var(--ui-border)",
+                }}
+              >
                 {appState?.active_provider_id ?? "ai"}
               </span>
             </div>
@@ -783,10 +821,8 @@ export function PillApp() {
                   <button
                     type="button"
                     onClick={handleSpeakToggle}
-                    className={`px-2 py-1 rounded-lg transition-colors ${
-                      speaking
-                        ? "bg-[#0a84ff]/30 text-[#64b5ff]"
-                        : "bg-white/10 hover:bg-white/15 text-[var(--orion-text-primary)]"
+                    className={`orion-btn !py-1 !px-2 !text-[11px] ${
+                      speaking ? "orion-btn-soft" : ""
                     }`}
                     title={speaking ? "Stop suara" : "Bacakan jawaban (TTS 4 bahasa)"}
                   >
@@ -795,7 +831,9 @@ export function PillApp() {
                   <button
                     type="button"
                     onClick={() => void handleCopyLast()}
-                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[var(--orion-text-primary)] transition-colors"
+                    className={`orion-btn !py-1 !px-2.5 !text-[11px] ${
+                      copiedLast ? "orion-btn-success" : ""
+                    }`}
                   >
                     {copiedLast ? "Copied ✓" : "Copy"}
                   </button>
@@ -806,7 +844,7 @@ export function PillApp() {
                 onClick={() =>
                   historyOpen ? setHistoryOpen(false) : void orionIpc.hidePillWindow()
                 }
-                className="px-2 py-1 rounded-lg hover:bg-white/10 text-[var(--orion-text-secondary)] transition-colors"
+                className="orion-btn orion-btn-ghost !py-1 !px-2 !text-[11px]"
               >
                 Esc
               </button>

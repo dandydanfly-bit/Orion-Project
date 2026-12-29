@@ -7,7 +7,7 @@ body {
   background: transparent;
   overflow: hidden;
   user-select: none;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", system-ui, sans-serif;
 }
 
 .hello-stage {
@@ -21,10 +21,16 @@ body {
 }
 
 .hello-wordmark {
-  width: 410px;
-  height: 140px;
-  filter: drop-shadow(0 8px 28px rgba(0, 0, 0, 0.48))
-    drop-shadow(0 0 18px rgba(100, 181, 255, 0.32));
+  width: 420px;
+  height: 146px;
+  filter: drop-shadow(0 8px 30px rgba(0, 0, 0, 0.45));
+}
+
+.hello-stroke-glow {
+  stroke-dasharray: 1000;
+  stroke-dashoffset: 1000;
+  filter: blur(8px);
+  animation: draw-hello 2.05s cubic-bezier(0.32, 0.04, 0.24, 1) 0.1s forwards;
 }
 
 .hello-stroke {
@@ -34,14 +40,30 @@ body {
 }
 
 .hello-sub {
-  margin: 2px 0 0;
-  font-size: 13.5px;
-  font-weight: 400;
+  margin: 4px 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 500;
   letter-spacing: 0.03em;
-  color: rgba(245, 245, 247, 0.88);
+  color: rgba(242, 244, 248, 0.92);
+  background: rgba(17, 18, 26, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(18px);
   opacity: 0;
-  animation: fade-sub 0.7s ease 1.95s forwards;
-  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
+  animation: fade-sub 0.7s cubic-bezier(0.22, 1, 0.36, 1) 1.95s forwards;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.hello-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: linear-gradient(135deg, #3b9eff, #7c5cff);
+  box-shadow: 0 0 8px rgba(59, 158, 255, 0.8);
 }
 
 @keyframes draw-hello {
@@ -53,11 +75,11 @@ body {
 @keyframes fade-sub {
   from {
     opacity: 0;
-    transform: translateY(5px);
+    transform: translateY(6px) scale(0.97);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -68,6 +90,6 @@ body {
   }
   to {
     opacity: 0;
-    transform: scale(0.96);
+    transform: scale(0.95);
   }
 }

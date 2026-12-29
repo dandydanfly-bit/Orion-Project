@@ -17,12 +17,44 @@
         aria-label="hello"
       >
         <defs>
-          <linearGradient id="apple-hello-grad" x1="0%" y1="0%" x2="100%" y2="15%">
+          <linearGradient id="apple-hello-grad" x1="0%" y1="0%" x2="100%" y2="20%">
             <stop offset="0%" stop-color="#ffffff" />
-            <stop offset="52%" stop-color="#e5f1ff" />
-            <stop offset="100%" stop-color="#a5c8ff" />
+            <stop offset="38%" stop-color="#dbeeff" />
+            <stop offset="72%" stop-color="#8ab8ff" />
+            <stop offset="100%" stop-color="#c4b5fd" />
           </linearGradient>
         </defs>
+        <path
+          class="hello-stroke-glow"
+          pathLength="1000"
+          d="M 46 132
+             C 76 116, 120 62, 126 36
+             C 130 18, 114 14, 102 28
+             C 88 46, 76 96, 66 144
+             C 78 114, 100 84, 120 84
+             C 136 84, 134 110, 128 130
+             C 124 144, 144 146, 168 124
+             C 192 102, 214 82, 206 72
+             C 198 62, 174 78, 168 106
+             C 162 134, 186 148, 218 132
+             C 254 114, 294 60, 300 32
+             C 304 16, 288 14, 276 30
+             C 262 50, 252 102, 260 132
+             C 266 150, 292 146, 322 122
+             C 356 96, 388 56, 394 32
+             C 398 16, 382 14, 370 30
+             C 356 50, 346 102, 354 132
+             C 360 150, 386 146, 412 122
+             C 432 104, 452 84, 474 84
+             C 496 84, 504 106, 492 128
+             C 480 148, 448 150, 434 134
+             C 420 118, 432 88, 456 84
+             C 478 80, 498 96, 520 88"
+          stroke="rgba(46, 144, 250, 0.35)"
+          stroke-width="20"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
         <path
           class="hello-stroke"
           pathLength="1000"
@@ -55,7 +87,10 @@
           stroke-linejoin="round"
         />
       </svg>
-      <p class="hello-sub">Orion is ready.</p>
+      <p class="hello-sub">
+        <span class="hello-dot"></span>
+        Orion is ready.
+      </p>
     </main>
     <script type="module" src="./main.ts"></script>
   </body>

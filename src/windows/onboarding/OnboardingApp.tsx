@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  onPreferencesUpdated,
   orionIpc,
   type LocalAiDiscoveryReport,
   type OrionPreferences,
@@ -10,11 +11,52 @@ import {
 import { applyTheme } from "../../lib/theme";
 
 const LANGS = [
-  { code: "id", label: "Indonesia" },
-  { code: "en", label: "English" },
-  { code: "zh", label: "Mandarin (中文)" },
-  { code: "tl", label: "Tagalog" },
+  { code: "id", label: "Indonesia", sub: "Bahasa Utama" },
+  { code: "en", label: "English", sub: "Global" },
+  { code: "zh", label: "Mandarin (中文)", sub: "Code-switching" },
+  { code: "tl", label: "Tagalog", sub: "Code-switching" },
 ];
+
+const STEPS: { id: 1 | 2 | 3; label: string }[] = [
+  { id: 1, label: "Provider" },
+  { id: 2, label: "Suara" },
+  { id: 3, label: "Privasi" },
+];
+
+function MiniSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={() => onChange(!checked)}
+      className="w-10 h-6 rounded-full p-0.5 transition-all shrink-0 cursor-pointer border-0"
+      style={{
+        background: checked ? "var(--ui-accent-grad)" : "var(--ui-switch-off)",
+        boxShadow: checked ? "0 2px 10px rgba(46, 144, 250, 0.32)" : "inset 0 1px 2px rgba(0, 0, 0, 0.16)",
+      }}
+    >
+      <span
+        className={`block w-5 h-5 rounded-full transition-transform ${
+          checked ? "translate-x-4" : "translate-x-0"
+        }`}
+        style={{
+          background: "#ffffff",
+          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.28)",
+        }}
+      />
+    </button>
+  );
+}
 
 export function OnboardingApp() {
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -23,7 +65,6 @@ export function OnboardingApp() {
   const [selectedId, setSelectedId] = useState("gemini");
   const [customMode, setCustomMode] = useState(false);
 
-  // Editable provider fields (works for both built-in and custom providers)
   const [customName, setCustomName] = useState("");
   const [customKind, setCustomKind] = useState<ProviderKind>("openai_compat");
   const [baseUrl, setBaseUrl] = useState("");
@@ -43,8 +84,10 @@ export function OnboardingApp() {
   }
 
   useEffect(() => {
+    let mounted = true;
     void Promise.allSettled([orionIpc.getPreferences(), orionIpc.listProviderConfigs()]).then(
       ([pRes, listRes]) => {
+        if (!mounted) return;
         const p = pRes.status === "fulfilled" ? pRes.value : null;
         const list = listRes.status === "fulfilled" ? listRes.value : [];
         if (p) {
@@ -57,7 +100,24 @@ export function OnboardingApp() {
         syncFields(list.find((item) => item.id === initialId) ?? list[0]);
       },
     );
-    void orionIpc.discoverLocalAi().then(setDiscovery).catch(() => {});
+
+    void orionIpc
+      .discoverLocalAi()
+      .then((report) => {
+        if (mounted) setDiscovery(report);
+      })
+      .catch(() => {});
+
+    const unlistenPromise = onPreferencesUpdated((next) => {
+      if (!mounted) return;
+      setPrefs(next);
+      applyTheme(next.theme);
+    });
+
+    return () => {
+      mounted = false;
+      void unlistenPromise.then((fn) => fn());
+    };
   }, []);
 
   const current = providers.find((p) => p.id === selectedId);
@@ -126,6 +186,7 @@ export function OnboardingApp() {
     if (!prefs) return;
     const saved = await orionIpc.updatePreferences({ ...prefs, ...patch });
     setPrefs(saved);
+    applyTheme(saved.theme);
   }
 
   function toggleLang(code: string) {
@@ -138,59 +199,123 @@ export function OnboardingApp() {
     void updatePrefs({ voice_languages: next });
   }
 
+  const installedLocalAis = discovery?.local_ais.filter((a) => a.installed_on_disk || a.running) ?? [];
+
   return (
-    <div
-      className="h-screen w-screen flex flex-col overflow-hidden select-none"
-      style={{
-        background: "linear-gradient(160deg, #1d1e24 0%, #16171b 100%)",
-        color: "#f5f5f7",
-        border: "1px solid rgba(255, 255, 255, 0.1)",
-        boxSizing: "border-box",
-      }}
-    >
-      <div
+    <div className="orion-shell h-screen w-screen flex flex-col overflow-hidden select-none">
+      {/* Draggable Titlebar with 3-Step Pill Progress */}
+      <header
         data-tauri-drag-region
-        className="h-11 px-4 flex items-center justify-between border-b border-white/10 shrink-0"
+        className="orion-titlebar h-12 px-4 flex items-center justify-between gap-3 shrink-0"
       >
-        <div data-tauri-drag-region className="flex items-center gap-2 text-xs font-medium">
-          <span className="w-2.5 h-2.5 rounded-full bg-gradient-to-br from-[#64b5ff] to-[#b388ff]" />
-          Setup Orion · Langkah {step} / 3
+        <div data-tauri-drag-region className="flex items-center gap-2 text-xs font-semibold tracking-tight shrink-0">
+          <span className="orion-orb w-2.5 h-2.5 rounded-full" />
+          <span>Setup Orion</span>
         </div>
+
+        <nav className="flex items-center gap-1.5" aria-label="Langkah setup">
+          {STEPS.map((item, idx) => {
+            const isCurrent = step === item.id;
+            const isDone = step > item.id;
+            return (
+              <div key={item.id} className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setStep(item.id)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-all cursor-pointer"
+                  style={{
+                    background: isCurrent
+                      ? "var(--ui-accent-soft)"
+                      : isDone
+                        ? "var(--ui-success-soft)"
+                        : "transparent",
+                    border: `1px solid ${
+                      isCurrent
+                        ? "var(--ui-accent-border)"
+                        : isDone
+                          ? "var(--ui-success-border)"
+                          : "var(--ui-border)"
+                    }`,
+                    color: isCurrent
+                      ? "var(--ui-accent-text)"
+                      : isDone
+                        ? "var(--ui-success-text)"
+                        : "var(--orion-text-secondary)",
+                  }}
+                >
+                  <span
+                    className="w-4 h-4 rounded-full inline-flex items-center justify-center text-[10px] font-semibold"
+                    style={{
+                      background: isCurrent
+                        ? "var(--ui-accent-grad)"
+                        : isDone
+                          ? "var(--ui-success)"
+                          : "var(--ui-switch-off)",
+                      color: isCurrent || isDone ? "#ffffff" : "var(--orion-text-secondary)",
+                    }}
+                  >
+                    {isDone ? "✓" : item.id}
+                  </span>
+                  <span>{item.label}</span>
+                </button>
+                {idx < STEPS.length - 1 && (
+                  <span
+                    className="w-3 h-px"
+                    style={{
+                      background: step > item.id ? "var(--ui-success-border)" : "var(--ui-border-strong)",
+                    }}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </nav>
+
         <button
           type="button"
           onClick={() => void orionIpc.closeOnboardingWindow()}
-          className="text-white/60 hover:text-white text-sm px-1"
+          className="orion-icon-btn text-base leading-none"
           aria-label="Lewati"
+          title="Tutup setup"
         >
           ×
         </button>
-      </div>
+      </header>
 
-      <main className="flex-1 p-5 flex flex-col gap-3.5 overflow-y-auto">
+      <main className="orion-scroll flex-1 p-5 flex flex-col gap-3.5 overflow-y-auto">
         {step === 1 && (
           <>
             <div>
-              <h1 className="text-[17px] font-semibold m-0">Pilih AI Provider (BYOK — Bebas)</h1>
-              <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
-                Pilih dari 12+ provider, AI lokal otomatis di komputermu, atau coba Mode Demo Offline tanpa API Key.
+              <h1 className="text-[17px] font-semibold m-0 tracking-tight">
+                Pilih AI Provider (BYOK — Bebas)
+              </h1>
+              <p className="orion-muted text-xs mt-1 mb-0">
+                Pilih dari 12+ provider cloud, AI lokal otomatis di komputermu, atau coba Mode Demo Offline tanpa API Key.
               </p>
             </div>
 
             {discovery && (
-              <div className="rounded-xl border border-[#0a84ff]/25 bg-[#0a84ff]/8 px-3 py-2 text-[11px] flex items-center justify-between gap-2">
-                <div className="truncate">
-                  <strong>{discovery.system.os_name}</strong> · RAM{" "}
-                  {discovery.system.total_ram_gb} GB · Saran:{" "}
-                  <span className="text-[#78e896]">{discovery.system.recommended_model}</span>
-                  {discovery.local_ais.some((a) => a.installed_on_disk) && (
-                    <span className="text-[#64b5ff]">
-                      {" "}
-                      · Lokal:{" "}
-                      {discovery.local_ais
-                        .filter((a) => a.installed_on_disk)
+              <div className="orion-card-accent px-3.5 py-2.5 text-[11px] flex items-center justify-between gap-3">
+                <div className="min-w-0 leading-relaxed">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <strong>{discovery.system.os_name}</strong>
+                    <span className="orion-tertiary">·</span>
+                    <span>RAM {discovery.system.total_ram_gb} GB</span>
+                    <span className="orion-tertiary">·</span>
+                    <span>
+                      Saran:{" "}
+                      <span className="font-semibold" style={{ color: "var(--ui-success-text)" }}>
+                        {discovery.system.recommended_model}
+                      </span>
+                    </span>
+                  </div>
+                  {installedLocalAis.length > 0 && (
+                    <div className="truncate mt-0.5" style={{ color: "var(--ui-accent-text)" }}>
+                      Lokal terdeteksi:{" "}
+                      {installedLocalAis
                         .map((a) => `${a.label}${a.running ? " (ON)" : ""}`)
                         .join(", ")}
-                    </span>
+                    </div>
                   )}
                 </div>
                 <button
@@ -205,7 +330,7 @@ export function OnboardingApp() {
                       setTestResult({ ok: true, text: "Demo Sandbox aktif (offline, tanpa key)!" });
                     }
                   }}
-                  className="px-2 py-1 rounded-md bg-white/12 border border-white/15 text-[10.5px] shrink-0"
+                  className="orion-btn text-[11px] px-2.5 py-1.5 shrink-0"
                 >
                   Coba Demo
                 </button>
@@ -213,24 +338,30 @@ export function OnboardingApp() {
             )}
 
             <div className="flex flex-wrap gap-1.5">
-              {providers.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setCustomMode(false);
-                    setSelectedId(p.id);
-                    syncFields(p);
-                  }}
-                  className={`px-2.5 py-1.5 rounded-lg border text-[11.5px] transition-colors ${
-                    !customMode && selectedId === p.id
-                      ? "border-[#0a84ff] bg-[#0a84ff]/22 text-white font-medium"
-                      : "border-white/12 bg-white/5 text-[var(--orion-text-secondary)] hover:text-white"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
+              {providers.map((p) => {
+                const selected = !customMode && selectedId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setCustomMode(false);
+                      setSelectedId(p.id);
+                      syncFields(p);
+                    }}
+                    className={`orion-chip ${selected ? "orion-chip-active" : ""}`}
+                  >
+                    {p.has_api_key && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ background: "var(--ui-success)" }}
+                        title="API Key tersimpan"
+                      />
+                    )}
+                    <span>{p.label}</span>
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 onClick={() => {
@@ -243,47 +374,37 @@ export function OnboardingApp() {
                   setApiKey("");
                   setTestResult(null);
                 }}
-                className={`px-2.5 py-1.5 rounded-lg border text-[11.5px] transition-colors ${
-                  customMode
-                    ? "border-[#30d158] bg-[#30d158]/20 text-[#86efac] font-medium"
-                    : "border-dashed border-white/25 bg-white/5 text-white/80 hover:border-white/45"
+                className={`orion-chip ${
+                  customMode ? "orion-chip-custom-active" : "orion-chip-dashed"
                 }`}
               >
                 + Custom Provider
               </button>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/5 p-3.5 flex flex-col gap-2.5">
+            <div className="orion-card p-3.5 flex flex-col gap-2.5">
               {customMode && (
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="flex flex-col gap-1 text-[11px]">
-                    <span className="text-[var(--orion-text-secondary)]">Nama Provider</span>
+                    <span className="orion-muted">Nama Provider</span>
                     <input
                       value={customName}
                       onChange={(e) => setCustomName(e.target.value)}
                       placeholder="contoh: Cerebras / Qwen / Proxy"
-                      className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      className="orion-input"
                     />
                   </label>
                   <label className="flex flex-col gap-1 text-[11px]">
-                    <span className="text-[var(--orion-text-secondary)]">Tipe API</span>
+                    <span className="orion-muted">Tipe API</span>
                     <select
                       value={customKind}
                       onChange={(e) => setCustomKind(e.target.value as ProviderKind)}
-                      className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                      className="orion-input"
                     >
-                      <option value="openai_compat" className="bg-[#1c1c1e]">
-                        OpenAI-Compatible
-                      </option>
-                      <option value="gemini" className="bg-[#1c1c1e]">
-                        Google Gemini
-                      </option>
-                      <option value="anthropic" className="bg-[#1c1c1e]">
-                        Anthropic Claude
-                      </option>
-                      <option value="ollama" className="bg-[#1c1c1e]">
-                        Local / Tanpa API Key
-                      </option>
+                      <option value="openai_compat">OpenAI-Compatible</option>
+                      <option value="gemini">Google Gemini</option>
+                      <option value="anthropic">Anthropic Claude</option>
+                      <option value="ollama">Local / Tanpa API Key</option>
                     </select>
                   </label>
                 </div>
@@ -291,40 +412,38 @@ export function OnboardingApp() {
 
               <div className="grid grid-cols-2 gap-2.5">
                 <label className="flex flex-col gap-1 text-[11px]">
-                  <span className="text-[var(--orion-text-secondary)]">Model Utama</span>
+                  <span className="orion-muted">Model Utama</span>
                   <input
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
                     placeholder="contoh: gemini-2.5-flash"
-                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    className="orion-input"
                   />
                 </label>
                 <label className="flex flex-col gap-1 text-[11px]">
-                  <span className="text-[var(--orion-text-secondary)]">
-                    Fast Model (Opsional)
-                  </span>
+                  <span className="orion-muted">Fast Model (Opsional)</span>
                   <input
                     value={fastModel}
                     onChange={(e) => setFastModel(e.target.value)}
                     placeholder="Otomatis ikut model utama"
-                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    className="orion-input"
                   />
                 </label>
               </div>
 
               <label className="flex flex-col gap-1 text-[11px]">
-                <span className="text-[var(--orion-text-secondary)]">Base URL Endpoint</span>
+                <span className="orion-muted">Base URL Endpoint</span>
                 <input
                   value={baseUrl}
                   onChange={(e) => setBaseUrl(e.target.value)}
                   placeholder="https://api.example.com/v1"
-                  className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                  className="orion-input"
                 />
               </label>
 
               {needsKey && (
                 <label className="flex flex-col gap-1 text-[11px]">
-                  <span className="text-[var(--orion-text-secondary)]">
+                  <span className="orion-muted">
                     API Key (Disimpan di Windows Credential Manager){" "}
                     {!customMode && current?.masked_api_key
                       ? `· Tersimpan: ${current.masked_api_key}`
@@ -335,7 +454,7 @@ export function OnboardingApp() {
                     value={apiKey}
                     onChange={(e) => setApiKey(e.target.value)}
                     placeholder="Tempel API Key kamu di sini…"
-                    className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs outline-none focus:border-[#0a84ff]"
+                    className="orion-input"
                   />
                 </label>
               )}
@@ -344,15 +463,16 @@ export function OnboardingApp() {
                 <button
                   type="button"
                   onClick={() => void saveAndTest()}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#0a84ff] text-white text-xs font-medium hover:bg-[#1a8dff]"
+                  className="orion-btn orion-btn-primary shrink-0"
                 >
                   Simpan &amp; Test Connection
                 </button>
                 {testResult && (
                   <span
-                    className={`text-xs truncate ${
-                      testResult.ok ? "text-[#30d158]" : "text-[#ff6961]"
-                    }`}
+                    className="text-xs truncate"
+                    style={{
+                      color: testResult.ok ? "var(--ui-success-text)" : "var(--ui-danger-text)",
+                    }}
                     title={testResult.text}
                   >
                     {testResult.ok ? `✓ ${testResult.text}` : `✗ ${testResult.text}`}
@@ -366,8 +486,10 @@ export function OnboardingApp() {
         {step === 2 && prefs && (
           <>
             <div>
-              <h1 className="text-[17px] font-semibold m-0">Bahasa &amp; Mode Suara</h1>
-              <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
+              <h1 className="text-[17px] font-semibold m-0 tracking-tight">
+                Bahasa &amp; Mode Suara
+              </h1>
+              <p className="orion-muted text-xs mt-1 mb-0">
                 Orion mendukung code-switching alami di 4 bahasa utama.
               </p>
             </div>
@@ -379,38 +501,65 @@ export function OnboardingApp() {
                     key={l.code}
                     type="button"
                     onClick={() => toggleLang(l.code)}
-                    className={`px-3 py-2.5 rounded-xl border text-xs text-left ${
-                      active
-                        ? "border-[#0a84ff] bg-[#0a84ff]/20 text-white"
-                        : "border-white/15 bg-white/5 text-[var(--orion-text-secondary)]"
-                    }`}
+                    className="px-3.5 py-3 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between gap-2"
+                    style={{
+                      background: active ? "var(--ui-accent-soft)" : "var(--ui-card)",
+                      border: `1px solid ${active ? "var(--ui-accent-border)" : "var(--ui-border)"}`,
+                      color: active ? "var(--ui-accent-text)" : "var(--orion-text-primary)",
+                      boxShadow: "var(--ui-specular)",
+                    }}
                   >
-                    {active ? "✓ " : ""}
-                    {l.label}
+                    <div>
+                      <div className="text-xs font-semibold">{l.label}</div>
+                      <div className="orion-muted text-[10.5px] mt-0.5">{l.sub}</div>
+                    </div>
+                    <span
+                      className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[11px] font-bold shrink-0"
+                      style={{
+                        background: active ? "var(--ui-accent-grad)" : "var(--ui-switch-off)",
+                        color: active ? "#ffffff" : "var(--orion-text-secondary)",
+                      }}
+                    >
+                      {active ? "✓" : "+"}
+                    </span>
                   </button>
                 );
               })}
             </div>
-            <div className="flex gap-2 pt-1">
-              {(
-                [
-                  { id: "push_to_talk", label: "Push-to-Talk (Aman & Hemat)" },
-                  { id: "wake_word", label: 'Always-On ("Hey Orion")' },
-                ] as { id: VoiceMode; label: string }[]
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => void updatePrefs({ voice_mode: m.id })}
-                  className={`px-3 py-1.5 rounded-lg border text-xs ${
-                    prefs.voice_mode === m.id
-                      ? "border-[#0a84ff] bg-[#0a84ff]/20 text-white"
-                      : "border-white/15 bg-white/5 text-[var(--orion-text-secondary)]"
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
+
+            <div className="orion-card p-3.5 flex flex-col gap-2.5">
+              <div className="text-xs font-semibold">Mode Aktivasi Mikrofon</div>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    {
+                      id: "push_to_talk",
+                      label: "Push-to-Talk",
+                      sub: "Paling aman & hemat kuota",
+                    },
+                    {
+                      id: "wake_word",
+                      label: 'Always-On ("Hey Orion")',
+                      sub: "Hands-free di background",
+                    },
+                  ] as { id: VoiceMode; label: string; sub: string }[]
+                ).map((m) => {
+                  const active = prefs.voice_mode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => void updatePrefs({ voice_mode: m.id })}
+                      className={`orion-chip flex-col items-start gap-0.5 py-2 px-3 ${
+                        active ? "orion-chip-active" : ""
+                      }`}
+                    >
+                      <span className="font-semibold text-[11.5px]">{m.label}</span>
+                      <span className="orion-muted text-[10px] font-normal">{m.sub}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </>
         )}
@@ -418,49 +567,79 @@ export function OnboardingApp() {
         {step === 3 && prefs && (
           <>
             <div>
-              <h1 className="text-[17px] font-semibold m-0">Privasi &amp; Kursor Orion</h1>
-              <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
+              <h1 className="text-[17px] font-semibold m-0 tracking-tight">
+                Privasi &amp; Kursor Orion
+              </h1>
+              <p className="orion-muted text-xs mt-1 mb-0">
                 Semua siap! Konfirmasi perlindungan privasi dan kursor multiplayer Orion.
               </p>
             </div>
-            <div className="rounded-xl border border-white/10 bg-white/5 p-4 flex flex-col gap-3 text-xs">
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <span>
-                  <strong>Auto-Privacy Protect</strong> — jeda otomatis saat Password Manager,
-                  Incognito, Banking, atau WhatsApp terbuka + redaksi PII lokal.
-                </span>
-                <input
-                  type="checkbox"
+            <div className="orion-card p-4 flex flex-col gap-3.5 text-xs">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-semibold text-[12.5px]">Auto-Privacy Protect</div>
+                  <div className="orion-muted text-[11px] mt-0.5 leading-relaxed">
+                    Jeda otomatis saat Password Manager, Incognito, Banking, atau WhatsApp terbuka + redaksi PII lokal.
+                  </div>
+                </div>
+                <MiniSwitch
                   checked={prefs.auto_privacy_protect}
-                  onChange={(e) =>
-                    void updatePrefs({ auto_privacy_protect: e.target.checked })
-                  }
+                  onChange={(v) => void updatePrefs({ auto_privacy_protect: v })}
+                  label="Auto-Privacy Protect"
                 />
-              </label>
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <span>
-                  <strong>AI Companion Cursor ("2 Kursor di Layar")</strong> — kursor click-through
-                  bernama Orion yang tidak menghalangi klikmu.
-                </span>
-                <input
-                  type="checkbox"
+              </div>
+
+              <div className="border-t orion-divider pt-3.5 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-semibold text-[12.5px]">
+                    AI Companion Cursor (&ldquo;2 Kursor di Layar&rdquo;)
+                  </div>
+                  <div className="orion-muted text-[11px] mt-0.5 leading-relaxed">
+                    Kursor click-through bernama Orion yang mendampingimu tanpa menghalangi klik mouse asli.
+                  </div>
+                </div>
+                <MiniSwitch
                   checked={prefs.ai_cursor_enabled}
-                  onChange={(e) =>
-                    void updatePrefs({ ai_cursor_enabled: e.target.checked })
-                  }
+                  onChange={(v) => void updatePrefs({ ai_cursor_enabled: v })}
+                  label="AI Companion Cursor"
                 />
-              </label>
-              <div className="text-[11px] text-[var(--orion-text-secondary)] border-t border-white/10 pt-2">
-                Panggil Pill kapan saja dengan{" "}
-                <strong className="text-white">Double-tap Ctrl</strong> atau{" "}
-                <strong className="text-white">{prefs.shortcut}</strong>.
+              </div>
+
+              <div
+                className="border-t orion-divider pt-3 text-[11px] orion-muted flex flex-wrap items-center gap-1.5"
+              >
+                <span>Panggil Pill kapan saja dengan</span>
+                <kbd
+                  className="px-1.5 py-0.5 rounded font-mono text-[10.5px] font-semibold"
+                  style={{
+                    background: "var(--ui-card-hover)",
+                    border: "1px solid var(--ui-border-strong)",
+                    color: "var(--orion-text-primary)",
+                  }}
+                >
+                  Double-tap Ctrl
+                </kbd>
+                <span>atau</span>
+                <kbd
+                  className="px-1.5 py-0.5 rounded font-mono text-[10.5px] font-semibold"
+                  style={{
+                    background: "var(--ui-card-hover)",
+                    border: "1px solid var(--ui-border-strong)",
+                    color: "var(--orion-text-primary)",
+                  }}
+                >
+                  {prefs.shortcut}
+                </kbd>
               </div>
             </div>
           </>
         )}
       </main>
 
-      <footer className="h-14 px-6 border-t border-white/10 flex items-center justify-between shrink-0">
+      <footer
+        className="h-14 px-5 border-t orion-divider flex items-center justify-between shrink-0"
+        style={{ background: "var(--ui-sidebar)" }}
+      >
         <button
           type="button"
           onClick={() =>
@@ -468,7 +647,7 @@ export function OnboardingApp() {
               ? void orionIpc.completeOnboarding()
               : setStep((s) => (s - 1) as 1 | 2 | 3)
           }
-          className="px-3 py-1.5 rounded-lg text-xs text-[var(--orion-text-secondary)] hover:text-white"
+          className="orion-btn orion-btn-ghost"
         >
           {step === 1 ? "Lewati Dulu" : "Kembali"}
         </button>
@@ -476,7 +655,7 @@ export function OnboardingApp() {
           <button
             type="button"
             onClick={() => setStep((s) => (s + 1) as 1 | 2 | 3)}
-            className="px-4 py-1.5 rounded-lg bg-[#0a84ff] text-white text-xs font-medium"
+            className="orion-btn orion-btn-primary px-4"
           >
             Lanjut
           </button>
@@ -484,7 +663,7 @@ export function OnboardingApp() {
           <button
             type="button"
             onClick={() => void orionIpc.completeOnboarding()}
-            className="px-4 py-1.5 rounded-lg bg-[#30d158] text-black text-xs font-semibold"
+            className="orion-btn orion-btn-success-solid px-4 font-semibold"
           >
             Mulai Pakai Orion
           </button>
