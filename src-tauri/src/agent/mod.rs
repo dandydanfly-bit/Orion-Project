@@ -223,6 +223,132 @@ pub fn extract_agent_actions(text: &str) -> Vec<AgentAction> {
     actions
 }
 
+/// Deterministic direct-intent fallback: if the user explicitly asks for a clear OS action
+/// (e.g., "minimize file explorer", "minimize antigravity dan buka youtube di chrome") and
+/// a small/free LLM forgets to emit `<orion_action>`, Orion still executes the real action!
+pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
+    let lower = user_msg.to_ascii_lowercase();
+    let mut actions = Vec::new();
+
+    // 1. Window minimize / maximize / focus / close
+    let win_targets: &[(&str, &str)] = &[
+        ("file explorer", "file explorer"),
+        ("explorer", "file explorer"),
+        ("antigravity", "antigravity"),
+        ("vs code", "visual studio code"),
+        ("vscode", "visual studio code"),
+        ("chrome", "chrome"),
+        ("edge", "edge"),
+        ("notepad", "notepad"),
+        ("terminal", "terminal"),
+        ("powershell", "powershell"),
+        ("discord", "discord"),
+        ("spotify", "spotify"),
+    ];
+
+    let wants_minimize = lower.contains("minimize") || lower.contains("kecilkan");
+    let wants_maximize = lower.contains("maximize") || lower.contains("besarkan") || lower.contains("perbesar");
+    let wants_close = lower.contains("tutup ") || lower.contains("close ");
+
+    if wants_minimize {
+        let target = win_targets
+            .iter()
+            .find(|(kw, _)| lower.contains(kw))
+            .map(|(_, norm)| (*norm).to_string());
+        actions.push(AgentAction::MinimizeWindow { title: target });
+    } else if wants_maximize {
+        let target = win_targets
+            .iter()
+            .find(|(kw, _)| lower.contains(kw))
+            .map(|(_, norm)| (*norm).to_string());
+        actions.push(AgentAction::MaximizeWindow { title: target });
+    } else if wants_close {
+        if let Some((_, norm)) = win_targets.iter().find(|(kw, _)| lower.contains(kw)) {
+            actions.push(AgentAction::CloseWindow {
+                title: (*norm).to_string(),
+            });
+        }
+    }
+
+    // 2. Open URL / popular web destinations (with optional browser preference)
+    let wants_open = lower.contains("buka")
+        || lower.contains("open")
+        || lower.contains("browse")
+        || lower.contains("ke youtube")
+        || lower.contains("ke google");
+    if wants_open {
+        let browser = if lower.contains("chrome") {
+            Some("chrome".to_string())
+        } else if lower.contains("edge") {
+            Some("edge".to_string())
+        } else if lower.contains("firefox") {
+            Some("firefox".to_string())
+        } else {
+            None
+        };
+
+        let mut opened_url = false;
+        let known_sites: &[(&str, &str)] = &[
+            ("youtube", "https://youtube.com"),
+            ("google.com", "https://google.com"),
+            ("github", "https://github.com"),
+            ("gmail", "https://mail.google.com"),
+            ("chatgpt", "https://chatgpt.com"),
+            ("openrouter", "https://openrouter.ai"),
+            ("whatsapp web", "https://web.whatsapp.com"),
+        ];
+        for (kw, url) in known_sites {
+            if lower.contains(kw) {
+                actions.push(AgentAction::OpenUrl {
+                    url: (*url).to_string(),
+                    browser: browser.clone(),
+                });
+                opened_url = true;
+                break;
+            }
+        }
+
+        if !opened_url {
+            if let Some(url_tok) = user_msg
+                .split_whitespace()
+                .find(|w| w.starts_with("https://") || w.starts_with("http://"))
+            {
+                let clean = url_tok.trim_end_matches(&['.', ',', '?', '!', ')'][..]);
+                actions.push(AgentAction::OpenUrl {
+                    url: clean.to_string(),
+                    browser: browser.clone(),
+                });
+                opened_url = true;
+            }
+        }
+
+        // 3. Open desktop app if no URL was requested
+        if !opened_url {
+            let app_targets: &[(&str, &str)] = &[
+                ("file explorer", "explorer"),
+                ("explorer", "explorer"),
+                ("chrome", "chrome"),
+                ("edge", "edge"),
+                ("notepad", "notepad"),
+                ("calculator", "calc"),
+                ("kalkulator", "calc"),
+                ("terminal", "terminal"),
+                ("vscode", "code"),
+                ("vs code", "code"),
+                ("paint", "paint"),
+            ];
+            if let Some((_, app_name)) = app_targets.iter().find(|(kw, _)| lower.contains(kw)) {
+                actions.push(AgentAction::OpenApp {
+                    app: (*app_name).to_string(),
+                    args: None,
+                });
+            }
+        }
+    }
+
+    actions
+}
+
 /// Validates outbound browser URLs (strictly `https://` or `http://`, no whitespace/control chars).
 pub fn validate_browser_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
@@ -514,47 +640,80 @@ pub fn list_visible_windows_os() -> Vec<String> {
 fn control_window_os(title_filter: Option<&str>, op: WindowOp) -> Result<String, String> {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, IsWindowVisible,
-        PostMessageW, SetForegroundWindow, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-        WM_CLOSE,
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
+        IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE,
+        SW_RESTORE, WM_CLOSE,
     };
 
     struct SearchCtx {
         needle: String,
+        wants_explorer: bool,
         matched: Option<(HWND, String)>,
     }
 
     unsafe extern "system" fn find_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if IsWindowVisible(hwnd) != 0 {
+            let ctx = &mut *(lparam as *mut SearchCtx);
+            let mut cls_buf = [0u16; 128];
+            let cls_len = GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+            let class_name = if cls_len > 0 {
+                String::from_utf16_lossy(&cls_buf[..cls_len as usize])
+            } else {
+                String::new()
+            };
+
             let len = GetWindowTextLengthW(hwnd);
-            if len > 0 {
+            let title = if len > 0 {
                 let mut buf = vec![0u16; (len as usize) + 1];
                 let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
                 if copied > 0 {
-                    let title = String::from_utf16_lossy(&buf[..copied as usize]);
-                    let ctx = &mut *(lparam as *mut SearchCtx);
-                    if title.to_ascii_lowercase().contains(&ctx.needle)
-                        && !title.starts_with("Orion")
-                    {
-                        ctx.matched = Some((hwnd, title));
-                        return 0; // Stop enumeration on first match.
-                    }
+                    String::from_utf16_lossy(&buf[..copied as usize])
+                } else {
+                    String::new()
                 }
+            } else {
+                String::new()
+            };
+
+            if title.starts_with("Orion") {
+                return 1;
+            }
+
+            // Special match for Windows File Explorer (`CabinetWClass` / `ExploreWClass`),
+            // whose window title is the current folder name rather than "File Explorer".
+            if ctx.wants_explorer
+                && (class_name == "CabinetWClass" || class_name == "ExploreWClass")
+            {
+                let label = if title.is_empty() {
+                    "File Explorer".to_string()
+                } else {
+                    format!("File Explorer ({title})")
+                };
+                ctx.matched = Some((hwnd, label));
+                return 0;
+            }
+
+            if !title.is_empty() && title.to_ascii_lowercase().contains(&ctx.needle) {
+                ctx.matched = Some((hwnd, title));
+                return 0;
             }
         }
         1
     }
 
     let target = if let Some(needle) = title_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = needle.to_ascii_lowercase();
+        let wants_explorer = lower == "explorer" || lower == "file explorer";
         let mut ctx = SearchCtx {
-            needle: needle.to_ascii_lowercase(),
+            needle: lower,
+            wants_explorer,
             matched: None,
         };
         unsafe {
             EnumWindows(Some(find_proc), (&mut ctx as *mut SearchCtx) as LPARAM);
         }
         ctx.matched
-            .ok_or_else(|| format!("Jendela dengan judul '{needle}' tidak ditemukan."))?
+            .ok_or_else(|| format!("Jendela '{needle}' tidak ditemukan sedang terbuka."))?
     } else {
         let fg = unsafe { GetForegroundWindow() };
         if fg.is_null() {
@@ -917,5 +1076,32 @@ mod tests {
     #[test]
     fn enumerates_real_desktop_windows_safely() {
         let _ = list_visible_windows_os();
+    }
+
+    #[test]
+    fn infers_direct_os_actions_for_explorer_and_youtube() {
+        let a1 = infer_direct_actions("bisa minimize file explorernya?");
+        assert_eq!(
+            a1,
+            vec![AgentAction::MinimizeWindow {
+                title: Some("file explorer".to_string())
+            }]
+        );
+
+        let a2 = infer_direct_actions("minimize Antigravity dan buka Chrome ke YouTube");
+        assert_eq!(a2.len(), 2);
+        assert_eq!(
+            a2[0],
+            AgentAction::MinimizeWindow {
+                title: Some("antigravity".to_string())
+            }
+        );
+        assert_eq!(
+            a2[1],
+            AgentAction::OpenUrl {
+                url: "https://youtube.com".to_string(),
+                browser: Some("chrome".to_string())
+            }
+        );
     }
 }

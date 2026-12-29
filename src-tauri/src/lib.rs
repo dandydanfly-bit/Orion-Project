@@ -1432,6 +1432,7 @@ async fn send_chat_message(
     let req_id_for_task = request_id.clone();
     let conv_id_for_task = conversation_id.clone();
     let provider_id_for_task = cfg.id.clone();
+    let user_msg_for_agent = outbound_message.clone();
     let app_for_task = app.clone();
     let state_for_task = state.inner().clone();
 
@@ -1535,10 +1536,14 @@ async fn send_chat_message(
                     },
                 );
 
-                // Execute any <orion_action>{...}</orion_action> directives emitted by Orion
-                // while animating the Orion AI Cursor across each step.
+                // Execute any <orion_action>{...}</orion_action> directives emitted by Orion,
+                // falling back to deterministic direct-intent execution if a free/small LLM
+                // forgot the XML tags on a clear OS command (e.g. "minimize file explorer").
                 if os_agent_on {
-                    let actions = agent::extract_agent_actions(&full_text);
+                    let mut actions = agent::extract_agent_actions(&full_text);
+                    if actions.is_empty() {
+                        actions = agent::infer_direct_actions(&user_msg_for_agent);
+                    }
                     let total = actions.len();
                     if total > 0 {
                         let is_privacy_paused = {
