@@ -3,6 +3,7 @@ import {
   orionIpc,
   type DailyUsageRow,
   type DotPosition,
+  type LocalAiDiscoveryReport,
   type OrionPreferences,
   type ProviderConfig,
   type ThemeMode,
@@ -90,7 +91,21 @@ export function SettingsApp() {
   const [piiSample, setPiiSample] = useState("");
   const [piiPreview, setPiiPreview] = useState<string | null>(null);
   const [usageRows, setUsageRows] = useState<DailyUsageRow[]>([]);
+  const [discovery, setDiscovery] = useState<LocalAiDiscoveryReport | null>(null);
+  const [scanningLocal, setScanningLocal] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
+
+  async function runLocalScan() {
+    setScanningLocal(true);
+    try {
+      const report = await orionIpc.discoverLocalAi();
+      setDiscovery(report);
+    } catch {
+      // Non-fatal; user can retry scan.
+    } finally {
+      setScanningLocal(false);
+    }
+  }
 
   async function refreshAll() {
     setLoading(true);
@@ -133,6 +148,7 @@ export function SettingsApp() {
 
   useEffect(() => {
     void refreshAll();
+    void runLocalScan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -420,13 +436,80 @@ export function SettingsApp() {
                     ))}
                   </div>
                 </div>
+                <div className="border-t border-white/10 pt-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <div>
+                      <span className="font-medium">Jumlah Kursor AI (Multi-Cursor Swarm)</span>
+                      <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                        Default 1 kursor agar tenang; geser hingga 10 kursor AI serentak.
+                      </div>
+                    </div>
+                    <span className="font-mono text-[#64b5ff] font-semibold">
+                      {prefs.max_ai_cursors ?? 1} / 10
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={10}
+                    step={1}
+                    value={prefs.max_ai_cursors ?? 1}
+                    onChange={(e) => {
+                      const count = Number(e.target.value);
+                      setPrefs({ ...prefs, max_ai_cursors: count });
+                      void orionIpc.setMaxAiCursors(count);
+                    }}
+                    className="w-full accent-[#0a84ff]"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { name: "Orion", color: prefs.cursor_color },
+                      { name: "Scout", color: "#9F7AEA" },
+                      { name: "Docs", color: "#30D158" },
+                      { name: "Review", color: "#FF9F0A" },
+                      { name: "Debug", color: "#FF453A" },
+                      { name: "Design", color: "#FF6482" },
+                      { name: "Perf", color: "#64D2FF" },
+                      { name: "Guard", color: "#FFD60A" },
+                      { name: "Test", color: "#32D74B" },
+                      { name: "Synth", color: "#BF5AF2" },
+                    ]
+                      .slice(0, Math.max(1, Math.min(10, prefs.max_ai_cursors ?? 1)))
+                      .map((a) => (
+                        <span
+                          key={a.name}
+                          className="px-2 py-0.5 rounded-full text-[10px] font-semibold text-white"
+                          style={{ background: a.color }}
+                        >
+                          {a.name}
+                        </span>
+                      ))}
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => void orionIpc.demoAiCursor()}
                     className="px-3 py-1.5 rounded-lg bg-[#0a84ff]/25 border border-[#0a84ff]/45 text-white text-xs font-medium hover:bg-[#0a84ff]/35 transition-colors"
                   >
-                    Tes Gerak AI Cursor di Layar
+                    Tes Gerak AI Cursor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void orionIpc.demoCursorSwarm(Math.max(2, prefs.max_ai_cursors ?? 10))}
+                    className="px-3 py-1.5 rounded-lg bg-[#9f7aea]/25 border border-[#9f7aea]/45 text-white text-xs font-medium hover:bg-[#9f7aea]/35 transition-colors"
+                  >
+                    Tes Swarm ({Math.max(2, prefs.max_ai_cursors ?? 10)} Kursor)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void orionIpc.clearExtraCursors();
+                      setPrefs({ ...prefs, max_ai_cursors: 1 });
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 text-xs hover:bg-white/15 transition-colors"
+                  >
+                    Reset 1 Kursor
                   </button>
                   <button
                     type="button"
@@ -528,11 +611,105 @@ export function SettingsApp() {
           {tab === "providers" && (
             <div className="flex flex-col gap-4">
               <header>
-                <h2 className="text-[15px] font-semibold m-0">AI Providers (BYOK)</h2>
+                <h2 className="text-[15px] font-semibold m-0">AI Providers (BYOK &amp; AI Lokal Otomatis)</h2>
                 <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
-                  API Key disimpan aman di Windows Credential Manager — tidak pernah ditulis sebagai teks biasa.
+                  API Key disimpan aman di Windows Credential Manager — atau pakai AI lokal yang terdeteksi otomatis di komputermu.
                 </p>
               </header>
+
+              <section className="rounded-xl border border-[#0a84ff]/25 bg-[#0a84ff]/8 p-3.5 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[12.5px] font-semibold text-white">
+                      Komputer &amp; AI Lokal (Auto-Discovery)
+                    </div>
+                    <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                      {discovery
+                        ? `${discovery.system.os_name} · ${discovery.system.cpu_cores} core · RAM ${discovery.system.total_ram_gb} GB (${discovery.system.available_ram_gb} GB kosong)${discovery.system.gpu_name ? ` · GPU: ${discovery.system.gpu_name}` : ""}`
+                        : "Memindai spesifikasi komputer & server AI lokal…"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={scanningLocal}
+                    onClick={() => void runLocalScan()}
+                    className="px-2.5 py-1 rounded-lg bg-white/12 border border-white/15 text-[11px] shrink-0 hover:bg-white/20"
+                  >
+                    {scanningLocal ? "Memindai…" : "Scan Ulang"}
+                  </button>
+                </div>
+
+                {discovery && (
+                  <>
+                    <div className="text-[11px] text-[#78e896]">
+                      Rekomendasi ukuran model lokal untuk laptop ini:{" "}
+                      <strong>{discovery.system.recommended_local_tier}</strong> (misal{" "}
+                      <code className="text-white">{discovery.system.recommended_model}</code>)
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {discovery.local_ais
+                        .filter((ai) => ai.running || ai.installed_on_disk)
+                        .map((ai) => {
+                          const firstModel =
+                            ai.models[0]?.name || discovery.system.recommended_model;
+                          return (
+                            <div
+                              key={ai.id}
+                              className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-black/30 border border-white/10 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium flex items-center gap-1.5">
+                                  <span
+                                    className={`w-2 h-2 rounded-full ${
+                                      ai.running ? "bg-[#30d158]" : "bg-[#ffd60a]"
+                                    }`}
+                                  />
+                                  <span>{ai.label}</span>
+                                  <span className="text-[10px] text-[var(--orion-text-secondary)]">
+                                    {ai.running ? "Running" : "Terpasang (belum nyala)"}
+                                  </span>
+                                </div>
+                                <div className="text-[10.5px] text-[var(--orion-text-secondary)] truncate">
+                                  {ai.models.length > 0
+                                    ? `Model: ${ai.models.map((m) => (m.size_gb ? `${m.name} (${m.size_gb}GB)` : m.name)).join(", ")}`
+                                    : ai.install_hint}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void orionIpc
+                                    .activateDiscoveredLocalAi({
+                                      providerId: ai.id,
+                                      label: ai.label,
+                                      baseUrl: ai.base_url,
+                                      model: firstModel,
+                                    })
+                                    .then(() => {
+                                      void refreshAll();
+                                      setNotice({
+                                        kind: "ok",
+                                        text: `${ai.label} (${firstModel}) dijadikan otak Orion.`,
+                                      });
+                                    });
+                                }}
+                                className="px-2.5 py-1 rounded-md bg-[#30d158]/20 border border-[#30d158]/40 text-[#78e896] text-[10.5px] shrink-0"
+                              >
+                                Pakai Otak Ini
+                              </button>
+                            </div>
+                          );
+                        })}
+                      {discovery.local_ais.every((a) => !a.running && !a.installed_on_disk) && (
+                        <div className="text-[11px] text-[var(--orion-text-secondary)]">
+                          Belum ada server AI lokal yang terdeteksi. Kamu tetap bisa mencoba{" "}
+                          <strong>Demo Sandbox (Offline)</strong> atau install Ollama / LM Studio.
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </section>
 
               <div className="flex flex-wrap gap-2">
                 {providers.map((p) => {
@@ -952,6 +1129,12 @@ export function SettingsApp() {
                   hint="Otomatis jeda capture pada Password Manager, Incognito, Banking/OTP, dan aplikasi chat."
                   checked={prefs.auto_privacy_protect}
                   onChange={(v) => void savePrefs({ auto_privacy_protect: v })}
+                />
+                <Toggle
+                  label="Bagikan Info Spek Komputer ke Orion"
+                  hint="Izinkan Orion tahu OS/CPU/RAM/GPU lokal untuk rekomendasi model & bantuan teknis."
+                  checked={prefs.share_system_specs ?? true}
+                  onChange={(v) => void savePrefs({ share_system_specs: v })}
                 />
                 <Toggle
                   label="Sensor Email Pribadi (Regex Lokal)"

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   orionIpc,
+  type LocalAiDiscoveryReport,
   type OrionPreferences,
   type ProviderConfig,
   type ProviderKind,
@@ -29,6 +30,7 @@ export function OnboardingApp() {
   const [model, setModel] = useState("");
   const [fastModel, setFastModel] = useState("");
   const [apiKey, setApiKey] = useState("");
+  const [discovery, setDiscovery] = useState<LocalAiDiscoveryReport | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   function syncFields(p: ProviderConfig | undefined) {
@@ -55,10 +57,13 @@ export function OnboardingApp() {
         syncFields(list.find((item) => item.id === initialId) ?? list[0]);
       },
     );
+    void orionIpc.discoverLocalAi().then(setDiscovery).catch(() => {});
   }, []);
 
   const current = providers.find((p) => p.id === selectedId);
-  const needsKey = customMode ? customKind !== "ollama" : Boolean(current?.requires_api_key);
+  const needsKey = customMode
+    ? customKind !== "ollama" && customKind !== "demo"
+    : Boolean(current?.requires_api_key);
 
   async function saveAndTest() {
     setTestResult(null);
@@ -167,9 +172,45 @@ export function OnboardingApp() {
             <div>
               <h1 className="text-[17px] font-semibold m-0">Pilih AI Provider (BYOK — Bebas)</h1>
               <p className="text-xs text-[var(--orion-text-secondary)] mt-1 mb-0">
-                Pilih dari 12+ provider populer atau tambah endpoint custom apa pun (OpenAI-compatible / lokal).
+                Pilih dari 12+ provider, AI lokal otomatis di komputermu, atau coba Mode Demo Offline tanpa API Key.
               </p>
             </div>
+
+            {discovery && (
+              <div className="rounded-xl border border-[#0a84ff]/25 bg-[#0a84ff]/8 px-3 py-2 text-[11px] flex items-center justify-between gap-2">
+                <div className="truncate">
+                  <strong>{discovery.system.os_name}</strong> · RAM{" "}
+                  {discovery.system.total_ram_gb} GB · Saran:{" "}
+                  <span className="text-[#78e896]">{discovery.system.recommended_model}</span>
+                  {discovery.local_ais.some((a) => a.installed_on_disk) && (
+                    <span className="text-[#64b5ff]">
+                      {" "}
+                      · Lokal:{" "}
+                      {discovery.local_ais
+                        .filter((a) => a.installed_on_disk)
+                        .map((a) => `${a.label}${a.running ? " (ON)" : ""}`)
+                        .join(", ")}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const demo = providers.find((p) => p.id === "demo");
+                    if (demo) {
+                      setCustomMode(false);
+                      setSelectedId("demo");
+                      syncFields(demo);
+                      void orionIpc.setActiveProvider("demo");
+                      setTestResult({ ok: true, text: "Demo Sandbox aktif (offline, tanpa key)!" });
+                    }
+                  }}
+                  className="px-2 py-1 rounded-md bg-white/12 border border-white/15 text-[10.5px] shrink-0"
+                >
+                  Coba Demo
+                </button>
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-1.5">
               {providers.map((p) => (

@@ -70,7 +70,10 @@ Jangan langsung loncat ke Tauri sebelum nyaman dengan sintaks dasar Rust. Gunaka
 
 ## Rencana Patch Masa Depan (`v1.x` & `v2.x`)
 
+- [x] **Tahap 7 (`v2.0` — Multi-Cursor Swarm & System/Local AI Auto-Discovery):**
+  - Dukungan **1–10 kursor AI serentak** (`Orion`, `Scout`, `Docs`, `Review`, `Debug`, `Design`, `Perf`, `Guard`, `Test`, `Synth`) dalam 1 overlay *click-through* hemat RAM.
+  - Pembacaan otomatis spesifikasi komputer (**OS, CPU, RAM, Disk, GPU**) + **Local AI Auto-Discovery** (`Ollama`, `LM Studio`, `llama.cpp`, `Jan`, `vLLM`) dengan tombol 1-klik **Pakai Otak Ini** dan rekomendasi ukuran model.
+  - Provider **Demo Sandbox (Offline)** bawaan untuk uji coba streaming Markdown, kode, TTS, dan SQLite tanpa API key.
 - **Patch `v1.1` (Always-On Local Voice):** Integrasi *Local VAD* + *Wake Word* ("Hey Orion") dan opsi *Local Whisper (`whisper.cpp`)* sepenuhnya offline.
 - **Patch `v1.2` (Visual PII Blur):** OCR lokal + *auto-blur* kotak piksel sensitif pada gambar sebelum dikirim ke cloud.
-- **Patch `v1.3` (Voice Reply / TTS):** Opsi Orion menjawab langsung dengan suara natural.
-- **Patch `v2.0` (Deep IDE & Workspace Pair-Mode):** Integrasi opsional ke file proyek aktif (baca log error terminal/kode dengan izin pengguna untuk kolaborasi coding yang lebih dalam).
+- **Patch `v2.1` (Deep IDE & Workspace Pair-Mode):** Integrasi opsional ke file proyek aktif (baca log error terminal/kode dengan izin pengguna untuk kolaborasi coding yang lebih dalam).

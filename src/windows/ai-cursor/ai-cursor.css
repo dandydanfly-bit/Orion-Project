@@ -15,6 +15,13 @@ body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", sans-serif;
 }
 
+.cursors-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
 .cursor-root {
   position: fixed;
   top: 0;
@@ -38,7 +45,7 @@ body {
 }
 
 .cursor-root.idle .cursor-arrow {
-  animation: gentle-float 3.2s ease-in-out infinite;
+  animation: gentle-float 3.2s ease-in-out var(--float-delay, 0s) infinite;
 }
 
 .cursor-root.pointing .cursor-arrow {

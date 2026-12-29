@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod demo;
 pub mod gemini;
 pub mod openai_compat;
 
@@ -144,6 +145,10 @@ pub fn build_provider(
                 key,
             )))
         }
+        ProviderKind::Demo => Ok(Arc::new(demo::DemoProvider::new(
+            config.id.clone(),
+            config.model.clone(),
+        ))),
     }
 }
 

@@ -12,7 +12,7 @@ export type OrionStatus =
 
 export type CursorMode = "idle" | "pointing" | "thinking" | "listening" | "hidden";
 
-export type ProviderKind = "gemini" | "openai_compat" | "anthropic" | "ollama";
+export type ProviderKind = "gemini" | "openai_compat" | "anthropic" | "ollama" | "demo";
 
 export type ThemeMode = "auto" | "dark" | "light";
 
@@ -54,6 +54,8 @@ export interface OrionPreferences {
   sensitive_apps: string[];
   double_ctrl_enabled: boolean;
   auto_speak_tts: boolean;
+  max_ai_cursors: number;
+  share_system_specs: boolean;
 }
 
 export interface AppStateSnapshot {
@@ -72,6 +74,59 @@ export interface AppStateSnapshot {
   shortcut_error?: string | null;
   theme: ThemeMode;
   has_completed_onboarding: boolean;
+  max_ai_cursors: number;
+  share_system_specs: boolean;
+}
+
+export interface CursorAgent {
+  id: string;
+  label: string;
+  color: string;
+  x: number;
+  y: number;
+  mode: CursorMode;
+  hint?: string | null;
+  visible: boolean;
+}
+
+export interface SystemSpecsSnapshot {
+  os_name: string;
+  os_version: string;
+  arch: string;
+  hostname: string;
+  cpu_brand: string;
+  cpu_cores: number;
+  total_ram_gb: number;
+  available_ram_gb: number;
+  used_ram_pct: number;
+  disk_total_gb: number;
+  disk_free_gb: number;
+  gpu_name?: string | null;
+  recommended_local_tier: string;
+  recommended_model: string;
+  summary_line: string;
+}
+
+export interface LocalModelInfo {
+  name: string;
+  size_gb?: number | null;
+}
+
+export interface LocalAiInstance {
+  id: string;
+  label: string;
+  kind: ProviderKind;
+  base_url: string;
+  installed_on_disk: boolean;
+  running: boolean;
+  models: LocalModelInfo[];
+  install_hint: string;
+}
+
+export interface LocalAiDiscoveryReport {
+  system: SystemSpecsSnapshot;
+  local_ais: LocalAiInstance[];
+  scanned_at_unix: number;
 }
 
 export interface CursorUpdateEvent {
@@ -175,6 +230,7 @@ export const ORION_EVENTS = {
   AI_CHUNK: "orion://ai-chunk",
   PREFERENCES_UPDATED: "orion://preferences-updated",
   CURSOR_UPDATE: "orion://cursor-update",
+  CURSORS_BATCH: "orion://cursors-batch",
   PROACTIVE_OFFER: "orion://proactive-offer",
   PILL_PREFILL: "orion://pill-prefill",
   VOICE_TRANSCRIPT: "orion://voice-transcript",
@@ -193,9 +249,23 @@ export const orionIpc = {
   toggleAutoPrivacy: () => invoke<AppStateSnapshot>("toggle_auto_privacy"),
   toggleAiCursor: () => invoke<AppStateSnapshot>("toggle_ai_cursor"),
   getCursorState: () => invoke<CursorUpdateEvent>("get_cursor_state"),
+  getCursorsSnapshot: () => invoke<CursorAgent[]>("get_cursors_snapshot"),
+  setMaxAiCursors: (count: number) =>
+    invoke<AppStateSnapshot>("set_max_ai_cursors", { count }),
+  clearExtraCursors: () => invoke<void>("clear_extra_cursors"),
+  demoCursorSwarm: (count?: number) =>
+    invoke<void>("demo_cursor_swarm", { count: count ?? null }),
   moveAiCursor: (x: number, y: number, mode: CursorMode, hint?: string | null) =>
     invoke<CursorUpdateEvent>("move_ai_cursor", { x, y, mode, hint: hint ?? null }),
   demoAiCursor: () => invoke<void>("demo_ai_cursor"),
+  getSystemSpecs: () => invoke<SystemSpecsSnapshot>("get_system_specs"),
+  discoverLocalAi: () => invoke<LocalAiDiscoveryReport>("discover_local_ai"),
+  activateDiscoveredLocalAi: (args: {
+    providerId: string;
+    label: string;
+    baseUrl: string;
+    model: string;
+  }) => invoke<AppStateSnapshot>("activate_discovered_local_ai", args),
   setStatusDotExpanded: (expanded: boolean) =>
     invoke<void>("set_status_dot_expanded", { expanded }),
   allowScreenTemporarily: (minutes: number) =>
@@ -279,6 +349,12 @@ export function onCursorUpdate(
   handler: (event: CursorUpdateEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<CursorUpdateEvent>(ORION_EVENTS.CURSOR_UPDATE, (e) => handler(e.payload));
+}
+
+export function onCursorsBatch(
+  handler: (agents: CursorAgent[]) => void,
+): Promise<UnlistenFn> {
+  return listen<CursorAgent[]>(ORION_EVENTS.CURSORS_BATCH, (e) => handler(e.payload));
 }
 
 export function onPreferencesUpdated(

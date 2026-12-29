@@ -6,6 +6,7 @@ pub mod proactive;
 pub mod screen;
 pub mod state;
 pub mod storage;
+pub mod system;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -33,13 +34,18 @@ use crate::privacy::{redact_pii, RedactionReport};
 use crate::proactive::{spawn_proactive_and_recovery_loop, ProactiveOfferEvent, EVENT_PROACTIVE_OFFER};
 use crate::screen::{capture_clean_frame_now, spawn_screen_watcher};
 use crate::state::{
-    AppState, AppStateSnapshot, CoreState, CursorMode, CursorUpdateEvent, DotPosition,
+    AppState, AppStateSnapshot, CoreState, CursorAgent, CursorMode, CursorUpdateEvent, DotPosition,
     OrionPreferences, OrionStatus, ProviderConfig, ProviderConfigView, ProviderKind,
     EVENT_AI_CHUNK, EVENT_PILL_PREFILL, EVENT_PREFERENCES_UPDATED, EVENT_VOICE_TRANSCRIPT,
+    MAX_AI_CURSORS,
 };
 use crate::storage::config::{load_config, save_config, PersistedConfig};
 use crate::storage::db::{ConversationSummary, DailyUsageRow, OrionDb, StoredMessage};
 use crate::storage::keychain;
+use crate::system::{
+    collect_system_specs, discover_local_ai as run_local_ai_discovery, LocalAiDiscoveryReport,
+    SystemSpecsSnapshot,
+};
 
 const HELLO_WINDOW: &str = "hello";
 const STATUS_DOT_WINDOW: &str = "status-dot";
@@ -84,7 +90,7 @@ fn position_status_dot_with_size(app: &AppHandle, pos: DotPosition, expanded: bo
         return;
     };
     let (w, h) = if expanded {
-        (244.0, 326.0)
+        (244.0, 358.0)
     } else {
         (44.0, 26.0)
     };
@@ -459,6 +465,221 @@ async fn get_cursor_state(state: State<'_, AppState>) -> Result<CursorUpdateEven
 }
 
 #[tauri::command]
+async fn get_cursors_snapshot(state: State<'_, AppState>) -> Result<Vec<CursorAgent>, String> {
+    Ok(state.inner.read().await.cursor_batch_event())
+}
+
+#[tauri::command]
+async fn set_max_ai_cursors(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    count: u8,
+) -> Result<AppStateSnapshot, String> {
+    let clamped = count.clamp(1, MAX_AI_CURSORS as u8);
+    {
+        let mut guard = state.inner.write().await;
+        guard.preferences.max_ai_cursors = clamped;
+        for (i, agent) in guard.cursors.iter_mut().enumerate() {
+            agent.visible = i < clamped as usize;
+        }
+    }
+    persist_state(&app, &state).await?;
+    state.emit_status(&app).await;
+    Ok(build_snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn clear_extra_cursors(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut guard = state.inner.write().await;
+        guard.preferences.max_ai_cursors = 1;
+        for (i, agent) in guard.cursors.iter_mut().enumerate() {
+            agent.visible = i == 0;
+            if i > 0 {
+                agent.hint = None;
+                agent.mode = CursorMode::Idle;
+            }
+        }
+        guard.cursor_mode = CursorMode::Idle;
+        guard.cursor_hint = None;
+    }
+    persist_state(&app, &state).await?;
+    state.emit_cursor(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn demo_cursor_swarm(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    count: Option<u8>,
+) -> Result<(), String> {
+    let (w, h) = app
+        .get_webview_window(AI_CURSOR_WINDOW)
+        .and_then(|win| win.primary_monitor().ok().flatten())
+        .map(|m| {
+            let s = m.scale_factor();
+            (m.size().width as f64 / s, m.size().height as f64 / s)
+        })
+        .unwrap_or((1280.0, 720.0));
+
+    let active_count = count
+        .unwrap_or(10)
+        .clamp(1, MAX_AI_CURSORS as u8);
+
+    {
+        let mut guard = state.inner.write().await;
+        guard.preferences.ai_cursor_enabled = true;
+        guard.preferences.max_ai_cursors = active_count;
+        for (i, agent) in guard.cursors.iter_mut().enumerate() {
+            agent.visible = i < active_count as usize;
+        }
+    }
+    sync_ai_cursor_visibility(&app, true);
+
+    let roles = [
+        ("Orion — Memimpin", CursorMode::Pointing),
+        ("Scout — Cari file", CursorMode::Pointing),
+        ("Docs — Baca referensi", CursorMode::Thinking),
+        ("Review — Cek kode", CursorMode::Pointing),
+        ("Debug — Lacak error", CursorMode::Pointing),
+        ("Design — Poles UI", CursorMode::Thinking),
+        ("Perf — Pantau RAM", CursorMode::Listening),
+        ("Guard — Sensor PII", CursorMode::Pointing),
+        ("Test — Uji otomatis", CursorMode::Thinking),
+        ("Synth — Rangkum", CursorMode::Pointing),
+    ];
+
+    let app_task = app.clone();
+    let state_task = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        // Wave 1: fan all active cursors out in an organic ellipse around the screen.
+        let cx = w * 0.50;
+        let cy = h * 0.46;
+        let rx = (w * 0.34).min(460.0);
+        let ry = (h * 0.30).min(240.0);
+        {
+            let mut guard = state_task.inner.write().await;
+            let n = active_count as usize;
+            let mut primary_update: Option<(f64, f64, CursorMode, Option<String>)> = None;
+            for (i, agent) in guard.cursors.iter_mut().enumerate().take(n) {
+                let angle = (i as f64 / n.max(1) as f64) * std::f64::consts::TAU;
+                let tx = (cx + angle.cos() * rx).clamp(40.0, (w - 180.0).max(40.0));
+                let ty = (cy + angle.sin() * ry).clamp(48.0, (h - 90.0).max(48.0));
+                agent.x = tx;
+                agent.y = ty;
+                agent.mode = roles[i % roles.len()].1;
+                agent.hint = Some(roles[i % roles.len()].0.to_string());
+                agent.visible = true;
+                if i == 0 {
+                    primary_update = Some((tx, ty, agent.mode, agent.hint.clone()));
+                }
+            }
+            if let Some((tx, ty, mode, hint)) = primary_update {
+                guard.cursor_x = tx;
+                guard.cursor_y = ty;
+                guard.cursor_mode = mode;
+                guard.cursor_hint = hint;
+            }
+        }
+        state_task.emit_cursor(&app_task).await;
+        tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+
+        // Wave 2: shift orbit smoothly so it feels like live multiplayer teamwork.
+        {
+            let mut guard = state_task.inner.write().await;
+            let n = active_count as usize;
+            let mut primary_pos: Option<(f64, f64)> = None;
+            for (i, agent) in guard.cursors.iter_mut().enumerate().take(n) {
+                let angle = (i as f64 / n.max(1) as f64) * std::f64::consts::TAU + 0.9;
+                let tx = (cx + angle.cos() * (rx * 0.78)).clamp(40.0, (w - 180.0).max(40.0));
+                let ty = (cy + angle.sin() * (ry * 0.78)).clamp(48.0, (h - 90.0).max(48.0));
+                agent.x = tx;
+                agent.y = ty;
+                agent.mode = CursorMode::Thinking;
+                if i == 0 {
+                    primary_pos = Some((tx, ty));
+                }
+            }
+            if let Some((tx, ty)) = primary_pos {
+                guard.cursor_x = tx;
+                guard.cursor_y = ty;
+                guard.cursor_mode = CursorMode::Thinking;
+            }
+        }
+        state_task.emit_cursor(&app_task).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+
+        // Settle cleanly with concise idle state (no nagging tooltips blocking workspace).
+        {
+            let mut guard = state_task.inner.write().await;
+            for agent in &mut guard.cursors {
+                agent.hint = None;
+                agent.mode = CursorMode::Idle;
+            }
+            guard.cursor_hint = None;
+            guard.cursor_mode = CursorMode::Idle;
+        }
+        state_task.emit_cursor(&app_task).await;
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_system_specs(state: State<'_, AppState>) -> Result<SystemSpecsSnapshot, String> {
+    let specs = tokio::task::spawn_blocking(collect_system_specs)
+        .await
+        .map_err(|e| format!("Gagal membaca spek komputer: {e}"))?;
+    *state.cached_system_summary.write().await = Some(specs.summary_line.clone());
+    Ok(specs)
+}
+
+#[tauri::command]
+async fn discover_local_ai(state: State<'_, AppState>) -> Result<LocalAiDiscoveryReport, String> {
+    let report = run_local_ai_discovery().await;
+    *state.cached_system_summary.write().await = Some(report.system.summary_line.clone());
+    Ok(report)
+}
+
+#[tauri::command]
+async fn activate_discovered_local_ai(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+    label: String,
+    base_url: String,
+    model: String,
+) -> Result<AppStateSnapshot, String> {
+    {
+        let mut guard = state.inner.write().await;
+        if let Some(existing) = guard.providers.iter_mut().find(|p| p.id == provider_id) {
+            existing.label = label;
+            existing.kind = ProviderKind::Ollama;
+            existing.base_url = base_url;
+            existing.model = model;
+        } else {
+            guard.providers.push(ProviderConfig {
+                id: provider_id.clone(),
+                label,
+                kind: ProviderKind::Ollama,
+                base_url,
+                model,
+                fast_model: None,
+            });
+        }
+        guard.preferences.active_provider_id = provider_id;
+        guard.last_error = None;
+        if guard.active_activity == Some(OrionStatus::Offline) {
+            guard.active_activity = None;
+        }
+    }
+    persist_state(&app, &state).await?;
+    state.emit_status(&app).await;
+    Ok(build_snapshot(&state).await)
+}
+
+#[tauri::command]
 async fn move_ai_cursor(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -570,6 +791,7 @@ async fn allow_screen_temporarily(
 #[tauri::command]
 async fn close_hello_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(HELLO_WINDOW) {
+        // Note: `close_settings_window` destroys the window asynchronously to free WebView RAM.
         let _ = win.destroy();
     }
     let needs_onboarding = !state.inner.read().await.preferences.has_completed_onboarding;
@@ -588,6 +810,7 @@ async fn open_onboarding_window(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn close_onboarding_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(ONBOARDING_WINDOW) {
+        // Note: `close_settings_window` destroys the window asynchronously to free WebView RAM.
         let _ = win.destroy();
     }
     Ok(())
@@ -601,6 +824,7 @@ async fn complete_onboarding(app: AppHandle, state: State<'_, AppState>) -> Resu
     }
     persist_state(&app, &state).await?;
     if let Some(win) = app.get_webview_window(ONBOARDING_WINDOW) {
+        // Note: `close_settings_window` destroys the window asynchronously to free WebView RAM.
         let _ = win.destroy();
     }
     state.emit_status(&app).await;
@@ -636,6 +860,7 @@ async fn open_settings_window(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn close_settings_window(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(SETTINGS_WINDOW) {
+        // Note: `close_settings_window` destroys the window asynchronously to free WebView RAM.
         let _ = win.destroy();
     }
     Ok(())
@@ -1020,7 +1245,7 @@ async fn send_chat_message(
     state: State<'_, AppState>,
     payload: ChatRequestPayload,
 ) -> Result<ChatDispatchResult, String> {
-    let (cfg, privacy_on, redact_emails, allow_once, custom_sensitive, screen_on) = {
+    let (cfg, privacy_on, redact_emails, allow_once, custom_sensitive, screen_on, share_specs) = {
         let guard = state.inner.read().await;
         let p = guard
             .active_provider()
@@ -1033,6 +1258,7 @@ async fn send_chat_message(
             guard.is_allow_once_active(),
             guard.preferences.sensitive_apps.clone(),
             guard.preferences.screen_awareness_enabled,
+            guard.preferences.share_system_specs,
         )
     };
 
@@ -1125,10 +1351,29 @@ async fn send_chat_message(
     let app_for_task = app.clone();
     let state_for_task = state.inner().clone();
 
+    let mut system_prompt = payload
+        .system_prompt
+        .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+    if share_specs {
+        let cached = state.cached_system_summary.read().await.clone();
+        let summary = match cached {
+            Some(s) => Some(s),
+            None => {
+                if let Ok(specs) = tokio::task::spawn_blocking(collect_system_specs).await {
+                    *state.cached_system_summary.write().await = Some(specs.summary_line.clone());
+                    Some(specs.summary_line)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(s) = summary {
+            system_prompt.push_str(&format!("\n[System Specs] {s}"));
+        }
+    }
+
     let chat_req = ChatRequest {
-        system_prompt: payload
-            .system_prompt
-            .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string()),
+        system_prompt,
         user_message: outbound_message,
         screen_context,
         dropped_files,
@@ -1249,6 +1494,13 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
+    let demo_swarm = MenuItem::with_id(
+        app,
+        "demo_swarm",
+        "Tes Swarm Multi-Kursor (10 AI)",
+        true,
+        None::<&str>,
+    )?;
     let toggle_screen = MenuItem::with_id(
         app,
         "toggle_screen",
@@ -1303,6 +1555,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &sep1,
             &toggle_cursor,
             &demo_cursor,
+            &demo_swarm,
             &toggle_screen,
             &toggle_voice,
             &toggle_privacy,
@@ -1343,6 +1596,13 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
                         let _ = demo_ai_cursor(app.clone(), state).await;
+                    });
+                }
+                "demo_swarm" => {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<AppState>();
+                        let _ = demo_cursor_swarm(app.clone(), state, Some(10)).await;
                     });
                 }
                 "toggle_screen" => {
@@ -1473,7 +1733,8 @@ pub fn run() {
 
             if !show_hello {
                 if let Some(win) = app.get_webview_window(HELLO_WINDOW) {
-                    let _ = win.destroy();
+                    // Note: `close_settings_window` destroys the window asynchronously to free WebView RAM.
+        let _ = win.destroy();
                 }
                 if needs_onboarding {
                     open_onboarding_internal(app.handle());
@@ -1489,7 +1750,15 @@ pub fn run() {
             // Background engines: timer expiry, Smart Screen Awareness (`xcap`), Proactive Pair-Mode + Recovery.
             spawn_timer_watcher(app.handle().clone(), app_state.clone());
             spawn_screen_watcher(app.handle().clone(), app_state.clone());
-            spawn_proactive_and_recovery_loop(app.handle().clone(), app_state);
+            spawn_proactive_and_recovery_loop(app.handle().clone(), app_state.clone());
+
+            // Pre-warm system specs cache asynchronously (non-blocking).
+            let cache_slot = app_state.cached_system_summary.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(specs) = tokio::task::spawn_blocking(collect_system_specs).await {
+                    *cache_slot.write().await = Some(specs.summary_line);
+                }
+            });
 
             #[cfg(debug_assertions)]
             if let Ok(raw) = std::env::var("ORION_SELFTEST_CYCLES") {
@@ -1499,9 +1768,9 @@ pub fn run() {
                         let total = cycles.clamp(1, 20);
                         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                         for i in 1..=total {
-                            // 1) Open & verify Settings window
+                            // 1) Open & verify Settings window (allow async local AI scan to settle)
                             open_settings_internal(&app_st);
-                            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
                             let s_ok = app_st
                                 .get_webview_window(SETTINGS_WINDOW)
                                 .map(|w| w.is_visible().unwrap_or(false))
@@ -1517,7 +1786,7 @@ pub fn run() {
 
                             // 2) Open & verify Onboarding window
                             open_onboarding_internal(&app_st);
-                            tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(1450)).await;
                             let o_ok = app_st
                                 .get_webview_window(ONBOARDING_WINDOW)
                                 .map(|w| w.is_visible().unwrap_or(false))
@@ -1526,7 +1795,14 @@ pub fn run() {
                                 let _ = w.destroy();
                             }
 
-                            // 3) Toggle Pill show/hide
+                            // 3) Toggle Pill show/hide + verify 10-cursor roster bounds
+                            let cursor_cap = app_st
+                                .state::<AppState>()
+                                .inner
+                                .read()
+                                .await
+                                .cursors
+                                .len();
                             toggle_pill_internal(&app_st);
                             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                             let p_ok = app_st
@@ -1538,7 +1814,7 @@ pub fn run() {
                             }
 
                             eprintln!(
-                                "[SELFTEST] cycle={i}/{total} settings_ok={s_ok} onboarding_ok={o_ok} pill_ok={p_ok} settings_url={s_url}"
+                                "[SELFTEST] cycle={i}/{total} settings_ok={s_ok} onboarding_ok={o_ok} pill_ok={p_ok} cursors={cursor_cap} settings_url={s_url}"
                             );
                             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                         }
@@ -1561,8 +1837,15 @@ pub fn run() {
             toggle_auto_privacy,
             toggle_ai_cursor,
             get_cursor_state,
+            get_cursors_snapshot,
+            set_max_ai_cursors,
+            clear_extra_cursors,
+            demo_cursor_swarm,
             move_ai_cursor,
             demo_ai_cursor,
+            get_system_specs,
+            discover_local_ai,
+            activate_discovered_local_ai,
             set_status_dot_expanded,
             allow_screen_temporarily,
             close_hello_window,

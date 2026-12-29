@@ -94,6 +94,11 @@ document.getElementById("btn-toggle-cursor")?.addEventListener("click", () => {
   );
 });
 
+document.getElementById("btn-demo-swarm")?.addEventListener("click", () => {
+  void setExpanded(false);
+  void orionIpc.demoCursorSwarm(10);
+});
+
 document.getElementById("btn-toggle-privacy")?.addEventListener("click", () => {
   void orionIpc.toggleAutoPrivacy().then((s) =>
     applyStatus(s.status, {

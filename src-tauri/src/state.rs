@@ -16,8 +16,11 @@ pub const EVENT_STATUS_CHANGED: &str = "orion://status-changed";
 pub const EVENT_AI_CHUNK: &str = "orion://ai-chunk";
 pub const EVENT_PREFERENCES_UPDATED: &str = "orion://preferences-updated";
 pub const EVENT_CURSOR_UPDATE: &str = "orion://cursor-update";
+pub const EVENT_CURSORS_BATCH: &str = "orion://cursors-batch";
 pub const EVENT_PILL_PREFILL: &str = "orion://pill-prefill";
 pub const EVENT_VOICE_TRANSCRIPT: &str = "orion://voice-transcript";
+
+pub const MAX_AI_CURSORS: usize = 10;
 
 /// Global runtime status reflected by the Status Dot indicator.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -54,6 +57,48 @@ pub struct CursorUpdateEvent {
     pub visible: bool,
 }
 
+/// One named cursor inside the 1–10 multiplayer AI Cursor Swarm.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CursorAgent {
+    pub id: String,
+    pub label: String,
+    pub color: String,
+    pub x: f64,
+    pub y: f64,
+    pub mode: CursorMode,
+    pub hint: Option<String>,
+    pub visible: bool,
+}
+
+pub fn default_cursor_roster(primary_color: &str) -> Vec<CursorAgent> {
+    let specs: [(&str, &str, &str, f64, f64); MAX_AI_CURSORS] = [
+        ("orion", "Orion", primary_color, 160.0, 120.0),
+        ("scout", "Scout", "#9F7AEA", 320.0, 180.0),
+        ("docs", "Docs", "#30D158", 480.0, 220.0),
+        ("review", "Review", "#FF9F0A", 640.0, 160.0),
+        ("debug", "Debug", "#FF453A", 280.0, 340.0),
+        ("design", "Design", "#FF6482", 520.0, 380.0),
+        ("perf", "Perf", "#64D2FF", 740.0, 320.0),
+        ("guard", "Guard", "#FFD60A", 420.0, 480.0),
+        ("test", "Test", "#32D74B", 680.0, 460.0),
+        ("synth", "Synth", "#BF5AF2", 860.0, 240.0),
+    ];
+    specs
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, label, color, x, y))| CursorAgent {
+            id: id.to_string(),
+            label: label.to_string(),
+            color: color.to_string(),
+            x,
+            y,
+            mode: CursorMode::Idle,
+            hint: None,
+            visible: i == 0,
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
@@ -61,6 +106,7 @@ pub enum ProviderKind {
     OpenAiCompat,
     Anthropic,
     Ollama,
+    Demo,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -100,11 +146,11 @@ pub struct ProviderConfig {
 
 impl ProviderConfig {
     pub fn requires_api_key(&self) -> bool {
-        !matches!(self.kind, ProviderKind::Ollama)
+        !matches!(self.kind, ProviderKind::Ollama | ProviderKind::Demo)
     }
 
     pub fn is_local(&self) -> bool {
-        matches!(self.kind, ProviderKind::Ollama)
+        matches!(self.kind, ProviderKind::Ollama | ProviderKind::Demo)
     }
 }
 
@@ -124,6 +170,10 @@ pub struct ProviderConfigView {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_one_u8() -> u8 {
+    1
 }
 
 fn default_cursor_color() -> String {
@@ -161,6 +211,10 @@ pub struct OrionPreferences {
     pub double_ctrl_enabled: bool,
     #[serde(default)]
     pub auto_speak_tts: bool,
+    #[serde(default = "default_one_u8")]
+    pub max_ai_cursors: u8,
+    #[serde(default = "default_true")]
+    pub share_system_specs: bool,
 }
 
 impl Default for OrionPreferences {
@@ -192,6 +246,8 @@ impl Default for OrionPreferences {
             sensitive_apps: Vec::new(),
             double_ctrl_enabled: true,
             auto_speak_tts: false,
+            max_ai_cursors: 1,
+            share_system_specs: true,
         }
     }
 }
@@ -294,6 +350,14 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             model: "local-model".to_string(),
             fast_model: None,
         },
+        ProviderConfig {
+            id: "demo".to_string(),
+            label: "Demo Sandbox (Offline)".to_string(),
+            kind: ProviderKind::Demo,
+            base_url: "local://demo-sandbox".to_string(),
+            model: "orion-demo-v2".to_string(),
+            fast_model: Some("orion-demo-v2".to_string()),
+        },
     ]
 }
 
@@ -334,6 +398,8 @@ pub struct AppStateSnapshot {
     pub shortcut_error: Option<String>,
     pub theme: ThemeMode,
     pub has_completed_onboarding: bool,
+    pub max_ai_cursors: u8,
+    pub share_system_specs: bool,
 }
 
 pub struct CoreState {
@@ -350,10 +416,12 @@ pub struct CoreState {
     pub cursor_y: f64,
     pub cursor_mode: CursorMode,
     pub cursor_hint: Option<String>,
+    pub cursors: Vec<CursorAgent>,
 }
 
 impl CoreState {
     pub fn new(preferences: OrionPreferences, providers: Vec<ProviderConfig>) -> Self {
+        let cursors = default_cursor_roster(&preferences.cursor_color);
         Self {
             preferences,
             providers,
@@ -368,6 +436,7 @@ impl CoreState {
             cursor_y: 120.0,
             cursor_mode: CursorMode::Idle,
             cursor_hint: None,
+            cursors,
         }
     }
 
@@ -475,6 +544,34 @@ impl CoreState {
         }
     }
 
+    pub fn cursor_batch_event(&self) -> Vec<CursorAgent> {
+        let enabled = self.preferences.ai_cursor_enabled && !self.is_snoozed();
+        let cap = (self.preferences.max_ai_cursors as usize).clamp(1, MAX_AI_CURSORS);
+        self.cursors
+            .iter()
+            .enumerate()
+            .take(cap)
+            .map(|(i, agent)| {
+                let mut c = agent.clone();
+                if i == 0 {
+                    c.x = self.cursor_x;
+                    c.y = self.cursor_y;
+                    c.color = self.preferences.cursor_color.clone();
+                    c.mode = if enabled {
+                        self.cursor_mode
+                    } else {
+                        CursorMode::Hidden
+                    };
+                    c.hint = self.cursor_hint.clone();
+                    c.visible = enabled && self.cursor_mode != CursorMode::Hidden;
+                } else {
+                    c.visible = enabled && agent.visible && agent.mode != CursorMode::Hidden;
+                }
+                c
+            })
+            .collect()
+    }
+
     pub fn snapshot(&self, has_active_api_key: bool) -> AppStateSnapshot {
         AppStateSnapshot {
             status: self.resolve_status(),
@@ -492,6 +589,8 @@ impl CoreState {
             shortcut_error: self.shortcut_error.clone(),
             theme: self.preferences.theme,
             has_completed_onboarding: self.preferences.has_completed_onboarding,
+            max_ai_cursors: self.preferences.max_ai_cursors.clamp(1, MAX_AI_CURSORS as u8),
+            share_system_specs: self.preferences.share_system_specs,
         }
     }
 }
@@ -505,6 +604,7 @@ pub struct AppState {
     pub double_ctrl_flag: Arc<AtomicBool>,
     pub proactive: Arc<Mutex<ProactiveEngine>>,
     pub last_screen_frame: Arc<Mutex<Option<ScreenFrame>>>,
+    pub cached_system_summary: Arc<RwLock<Option<String>>>,
     pub active_chat_abort: Arc<Mutex<Option<JoinHandle<()>>>>,
     pub active_request_id: Arc<RwLock<Option<String>>>,
 }
@@ -523,26 +623,29 @@ impl AppState {
             double_ctrl_flag,
             proactive: Arc::new(Mutex::new(ProactiveEngine::default())),
             last_screen_frame: Arc::new(Mutex::new(None)),
+            cached_system_summary: Arc::new(RwLock::new(None)),
             active_chat_abort: Arc::new(Mutex::new(None)),
             active_request_id: Arc::new(RwLock::new(None)),
         }
     }
 
     pub async fn emit_status(&self, app: &AppHandle) {
-        let (status_ev, cursor_ev) = {
+        let (status_ev, cursor_ev, batch) = {
             let guard = self.inner.read().await;
-            (guard.status_event(), guard.cursor_event())
+            (guard.status_event(), guard.cursor_event(), guard.cursor_batch_event())
         };
         let _ = app.emit(EVENT_STATUS_CHANGED, status_ev);
         let _ = app.emit(EVENT_CURSOR_UPDATE, cursor_ev);
+        let _ = app.emit(EVENT_CURSORS_BATCH, batch);
     }
 
     pub async fn emit_cursor(&self, app: &AppHandle) {
-        let cursor_ev = {
+        let (cursor_ev, batch) = {
             let guard = self.inner.read().await;
-            guard.cursor_event()
+            (guard.cursor_event(), guard.cursor_batch_event())
         };
         let _ = app.emit(EVENT_CURSOR_UPDATE, cursor_ev);
+        let _ = app.emit(EVENT_CURSORS_BATCH, batch);
     }
 
     pub async fn set_activity(
@@ -551,7 +654,7 @@ impl AppState {
         activity: Option<OrionStatus>,
         error: Option<String>,
     ) {
-        let (status_ev, cursor_ev) = {
+        let (status_ev, cursor_ev, batch) = {
             let mut guard = self.inner.write().await;
             guard.active_activity = activity;
             guard.last_error = error;
@@ -561,10 +664,11 @@ impl AppState {
                 Some(OrionStatus::Capturing) => CursorMode::Pointing,
                 _ => CursorMode::Idle,
             };
-            (guard.status_event(), guard.cursor_event())
+            (guard.status_event(), guard.cursor_event(), guard.cursor_batch_event())
         };
         let _ = app.emit(EVENT_STATUS_CHANGED, status_ev);
         let _ = app.emit(EVENT_CURSOR_UPDATE, cursor_ev);
+        let _ = app.emit(EVENT_CURSORS_BATCH, batch);
     }
 
     pub async fn cancel_active_chat(&self) {
@@ -573,5 +677,29 @@ impl AppState {
         if let Some(handle) = guard.take() {
             handle.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_roster_supports_up_to_ten_distinct_agents() {
+        let mut core = CoreState::new(OrionPreferences::default(), default_providers());
+        assert_eq!(core.cursors.len(), MAX_AI_CURSORS);
+        assert_eq!(core.cursor_batch_event().len(), 1);
+
+        core.preferences.max_ai_cursors = 10;
+        for a in &mut core.cursors {
+            a.visible = true;
+        }
+        let batch = core.cursor_batch_event();
+        assert_eq!(batch.len(), 10);
+        assert!(batch.iter().all(|c| c.visible));
+
+        // Clamp values > 10 down to 10
+        core.preferences.max_ai_cursors = 99;
+        assert_eq!(core.cursor_batch_event().len(), 10);
     }
 }
