@@ -74,10 +74,13 @@ pub fn recommend_local_model(total_ram_gb: f64) -> (String, String) {
 
 #[cfg(target_os = "windows")]
 fn detect_gpu_name() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     static GPU_CACHE: OnceLock<Option<String>> = OnceLock::new();
     GPU_CACHE
         .get_or_init(|| {
             let output = std::process::Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
@@ -202,14 +205,20 @@ fn count_ollama_manifest_models() -> Vec<LocalModelInfo> {
         return Vec::new();
     }
     let mut found = Vec::new();
-    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<LocalModelInfo>) {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, depth: usize, out: &mut Vec<LocalModelInfo>) {
+        if depth > 8 || out.len() >= 128 {
+            return;
+        }
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
+            if out.len() >= 128 {
+                break;
+            }
             let path = entry.path();
             if path.is_dir() {
-                walk(root, &path, out);
+                walk(root, &path, depth + 1, out);
             } else if let Ok(rel) = path.strip_prefix(root) {
                 let parts: Vec<String> = rel
                     .components()
@@ -234,7 +243,7 @@ fn count_ollama_manifest_models() -> Vec<LocalModelInfo> {
             }
         }
     }
-    walk(&base, &base, &mut found);
+    walk(&base, &base, 0, &mut found);
     found
 }
 
@@ -251,14 +260,20 @@ fn scan_lmstudio_gguf_models() -> Vec<LocalModelInfo> {
         if !dir.exists() {
             continue;
         }
-        fn walk_gguf(dir: &std::path::Path, out: &mut Vec<LocalModelInfo>) {
+        fn walk_gguf(dir: &std::path::Path, depth: usize, out: &mut Vec<LocalModelInfo>) {
+            if depth > 8 || out.len() >= 128 {
+                return;
+            }
             let Ok(entries) = std::fs::read_dir(dir) else {
                 return;
             };
             for entry in entries.flatten() {
+                if out.len() >= 128 {
+                    break;
+                }
                 let path = entry.path();
                 if path.is_dir() {
-                    walk_gguf(&path, out);
+                    walk_gguf(&path, depth + 1, out);
                 } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
                     if ext.eq_ignore_ascii_case("gguf") {
                         let name = path
@@ -276,7 +291,7 @@ fn scan_lmstudio_gguf_models() -> Vec<LocalModelInfo> {
                 }
             }
         }
-        walk_gguf(&dir, &mut found);
+        walk_gguf(&dir, 0, &mut found);
     }
     found
 }

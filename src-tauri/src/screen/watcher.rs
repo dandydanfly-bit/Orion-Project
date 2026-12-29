@@ -26,11 +26,16 @@ const WATCH_TICK_MS: u64 = 800;
 /// Captures the primary monitor into an RGBA image purely in RAM.
 fn capture_primary_rgba() -> Result<RgbaImage, String> {
     let monitors = Monitor::all().map_err(|e| format!("xcap monitors error: {e}"))?;
-    let monitor = monitors
-        .into_iter()
-        .find(|m| m.is_primary().unwrap_or(false))
-        .or_else(|| Monitor::all().ok().and_then(|v| v.into_iter().next()))
+    let mut iter = monitors.into_iter();
+    let first = iter
+        .next()
         .ok_or_else(|| "Tidak ada monitor terdeteksi.".to_string())?;
+    let monitor = if first.is_primary().unwrap_or(false) {
+        first
+    } else {
+        iter.find(|m| m.is_primary().unwrap_or(false))
+            .unwrap_or(first)
+    };
     let img = monitor
         .capture_image()
         .map_err(|e| format!("xcap capture error: {e}"))?;
@@ -137,6 +142,8 @@ pub fn spawn_screen_watcher(app: AppHandle, state: AppState) {
 
             if !enabled || snoozed {
                 pending_since = None;
+                // Purge any buffered screenshot from RAM immediately when disabled or snoozed.
+                *state.last_screen_frame.lock().await = None;
                 continue;
             }
 
@@ -168,6 +175,8 @@ pub fn spawn_screen_watcher(app: AppHandle, state: AppState) {
                 }
                 if paused {
                     pending_since = None;
+                    // Purge any buffered screenshot from RAM immediately when entering a sensitive app.
+                    *state.last_screen_frame.lock().await = None;
                     continue;
                 }
             }

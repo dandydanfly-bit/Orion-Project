@@ -5,6 +5,7 @@
 use std::io::Cursor;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -91,6 +92,8 @@ impl AudioRecorder {
 
                 let buf_f32 = samples.clone();
                 let buf_i16 = samples.clone();
+                let buf_u16 = samples.clone();
+                let buf_i32 = samples.clone();
                 let err_fn = |err| eprintln!("[Orion Audio] Stream error: {err}");
 
                 let stream_res = match default_cfg.sample_format() {
@@ -122,6 +125,46 @@ impl AudioRecorder {
                                     let mono = frame
                                         .iter()
                                         .map(|&s| s as f32 / i16::MAX as f32)
+                                        .sum::<f32>()
+                                        / frame.len().max(1) as f32;
+                                    buf.push(mono);
+                                }
+                            }
+                        },
+                        err_fn,
+                        None,
+                    ),
+                    cpal::SampleFormat::U16 => device.build_input_stream(
+                        &default_cfg.into(),
+                        move |data: &[u16], _| {
+                            if let Ok(mut buf) = buf_u16.lock() {
+                                if buf.len() >= max_samples {
+                                    return;
+                                }
+                                for frame in data.chunks(channels.max(1)) {
+                                    let mono = frame
+                                        .iter()
+                                        .map(|&s| (s as f32 / u16::MAX as f32) * 2.0 - 1.0)
+                                        .sum::<f32>()
+                                        / frame.len().max(1) as f32;
+                                    buf.push(mono);
+                                }
+                            }
+                        },
+                        err_fn,
+                        None,
+                    ),
+                    cpal::SampleFormat::I32 => device.build_input_stream(
+                        &default_cfg.into(),
+                        move |data: &[i32], _| {
+                            if let Ok(mut buf) = buf_i32.lock() {
+                                if buf.len() >= max_samples {
+                                    return;
+                                }
+                                for frame in data.chunks(channels.max(1)) {
+                                    let mono = frame
+                                        .iter()
+                                        .map(|&s| s as f32 / i32::MAX as f32)
                                         .sum::<f32>()
                                         / frame.len().max(1) as f32;
                                     buf.push(mono);
@@ -169,13 +212,18 @@ impl AudioRecorder {
             })
             .map_err(|e| format!("Gagal spawn audio thread: {e}"))?;
 
-        match ready_rx.recv() {
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) => {
                 *guard = Some(cmd_tx);
                 Ok(())
             }
             Ok(Err(e)) => Err(e),
-            Err(_) => Err("Audio thread berhenti sebelum siap.".to_string()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err("Inisialisasi mikrofon timeout (5 detik). Periksa izin/driver mic OS.".to_string())
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("Audio thread berhenti sebelum siap.".to_string())
+            }
         }
     }
 
@@ -192,8 +240,8 @@ impl AudioRecorder {
             .map_err(|_| "Audio thread sudah berhenti.".to_string())?;
 
         reply_rx
-            .recv()
-            .map_err(|_| "Gagal menerima hasil rekaman audio.".to_string())?
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Timeout/gagal menerima hasil rekaman audio.".to_string())?
     }
 
     /// Hard-mutes and drops any active microphone stream immediately (used on Snooze/Quit).
@@ -288,8 +336,9 @@ pub async fn transcribe_audio(
     }
 
     let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
 

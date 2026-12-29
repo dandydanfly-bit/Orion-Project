@@ -186,6 +186,7 @@ async fn refine_offer_with_fast_model(
 pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut offline_ticks: u32 = 0;
 
         loop {
@@ -240,6 +241,17 @@ pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
                 };
                 if let Some(heuristic_offer) = offer {
                     let offer = refine_offer_with_fast_model(&state, &win, heuristic_offer).await;
+                    // Re-check snooze & privacy state after the async fast-model call (up to 6s).
+                    let still_allowed = {
+                        let guard = state.inner.read().await;
+                        let now_paused = guard.privacy_guard_paused
+                            && guard.preferences.auto_privacy_protect
+                            && !guard.is_allow_once_active();
+                        !guard.is_snoozed() && !now_paused
+                    };
+                    if !still_allowed {
+                        continue;
+                    }
                     let _ = app.emit(EVENT_PROACTIVE_OFFER, &offer);
                     if show_cursor {
                         {

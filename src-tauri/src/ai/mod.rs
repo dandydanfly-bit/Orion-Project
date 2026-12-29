@@ -225,11 +225,26 @@ pub fn build_fast_provider(
     build_provider(&fast_cfg, api_key)
 }
 
-/// Shared HTTP client builder with sane timeouts for responsive UX.
+/// Maximum buffered bytes allowed in an unfinished SSE line before aborting (4 MB).
+pub(crate) const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+/// Appends incoming stream bytes while enforcing `MAX_SSE_BUFFER_BYTES` to prevent OOM.
+pub(crate) fn append_sse_bytes(buffer: &mut Vec<u8>, bytes: &[u8]) -> Result<(), AiError> {
+    if buffer.len().saturating_add(bytes.len()) > MAX_SSE_BUFFER_BYTES {
+        return Err(AiError::Parse(
+            "Stream SSE melebihi batas buffer 4 MB tanpa delimiter baris.".to_string(),
+        ));
+    }
+    buffer.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Shared HTTP client builder with sane timeouts and redirect protection against SSRF.
 pub(crate) fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(120))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_else(|_| reqwest::Client::new())
 }
@@ -389,5 +404,130 @@ mod tests {
         assert!(validate_provider_config(make(ProviderKind::OpenAiCompat, "http://api.example.com/v1")).is_err());
         assert!(validate_provider_config(make(ProviderKind::OpenAiCompat, "file:///C:/Windows/System32")).is_err());
         assert!(validate_provider_config(make(ProviderKind::OpenAiCompat, "https://user:pass@api.example.com/v1")).is_err());
+    }
+
+    #[test]
+    fn enforces_sse_buffer_ceiling() {
+        use super::{append_sse_bytes, MAX_SSE_BUFFER_BYTES};
+        let mut buf = vec![b'a'; MAX_SSE_BUFFER_BYTES - 2];
+        assert!(append_sse_bytes(&mut buf, b"ok").is_ok());
+        assert!(append_sse_bytes(&mut buf, b"!").is_err());
+    }
+
+    fn spawn_one_shot_http(status_line: &'static str, content_type: &'static str, body: String) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 4096];
+                let _ = stream.read(&mut req_buf);
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn integration_openai_compat_streams_unicode_and_ignores_keepalive() {
+        use super::{openai_compat::OpenAiCompatProvider, AiProvider, ChatRequest};
+        use std::sync::{Arc, Mutex};
+
+        let sse = concat!(
+            "data: keepalive-ping\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Halo \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"世界 Orion!\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let base = spawn_one_shot_http("200 OK", "text/event-stream", sse);
+        let provider = OpenAiCompatProvider::new("test".into(), base, "m1".into(), Some("k".into()));
+
+        let chunks = Arc::new(Mutex::new(Vec::<String>::new()));
+        let chunks_c = chunks.clone();
+        let full = provider
+            .stream_chat(
+                ChatRequest {
+                    system_prompt: "sys".into(),
+                    user_message: "hi".into(),
+                    screen_context: None,
+                    dropped_files: Vec::new(),
+                    history: Vec::new(),
+                },
+                Box::new(move |d| chunks_c.lock().unwrap().push(d)),
+            )
+            .await
+            .expect("stream_chat ok");
+
+        assert_eq!(full, "Halo 世界 Orion!");
+        assert_eq!(chunks.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn integration_gemini_and_anthropic_stream_over_loopback() {
+        use super::{
+            anthropic::AnthropicProvider, gemini::GeminiProvider, AiProvider, ChatRequest,
+        };
+
+        let gem_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini OK\"}]}}]}\n\n".to_string();
+        let gem_base = spawn_one_shot_http("200 OK", "text/event-stream", gem_sse);
+        let gem = GeminiProvider::new("gem".into(), gem_base, "gemini-2.5-flash".into(), "k".into());
+        let g_out = gem
+            .stream_chat(
+                ChatRequest {
+                    system_prompt: String::new(),
+                    user_message: "hi".into(),
+                    screen_context: None,
+                    dropped_files: Vec::new(),
+                    history: Vec::new(),
+                },
+                Box::new(|_| {}),
+            )
+            .await
+            .expect("gemini stream ok");
+        assert_eq!(g_out, "Gemini OK");
+
+        let ant_sse = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude OK\"}}\n\n".to_string();
+        let ant_base = spawn_one_shot_http("200 OK", "text/event-stream", ant_sse);
+        let ant = AnthropicProvider::new("ant".into(), ant_base, "claude-3-5-sonnet".into(), "k".into());
+        let a_out = ant
+            .stream_chat(
+                ChatRequest {
+                    system_prompt: String::new(),
+                    user_message: "hi".into(),
+                    screen_context: None,
+                    dropped_files: Vec::new(),
+                    history: Vec::new(),
+                },
+                Box::new(|_| {}),
+            )
+            .await
+            .expect("anthropic stream ok");
+        assert_eq!(a_out, "Claude OK");
+    }
+
+    #[tokio::test]
+    async fn integration_maps_401_429_and_blocks_302_redirect() {
+        use super::{openai_compat::OpenAiCompatProvider, AiError, AiProvider};
+
+        let b401 = spawn_one_shot_http("401 Unauthorized", "application/json", "{\"error\":\"bad key\"}".into());
+        let p401 = OpenAiCompatProvider::new("t".into(), b401, "m".into(), Some("k".into()));
+        assert!(matches!(p401.test_connection().await, Err(AiError::Unauthorized(401))));
+
+        let b429 = spawn_one_shot_http("429 Too Many Requests", "application/json", "{\"error\":\"limit\"}".into());
+        let p429 = OpenAiCompatProvider::new("t".into(), b429, "m".into(), Some("k".into()));
+        assert!(matches!(p429.test_connection().await, Err(AiError::RateLimited)));
+
+        // Verify redirect::Policy::none() refuses to follow 302 redirects (SSRF defense).
+        let b302 = spawn_one_shot_http("302 Found\r\nLocation: http://127.0.0.1:9999/secret", "text/plain", String::new());
+        let p302 = OpenAiCompatProvider::new("t".into(), b302, "m".into(), Some("k".into()));
+        assert!(matches!(p302.test_connection().await, Err(AiError::Api { status: 302, .. })));
     }
 }

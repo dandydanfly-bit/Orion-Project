@@ -3,8 +3,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    build_http_client, decode_text_attachment, drain_sse_data_lines, flush_sse_buffer, AiError,
-    AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
+    append_sse_bytes, build_http_client, decode_text_attachment, drain_sse_data_lines,
+    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
 };
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -170,7 +170,7 @@ impl AiProvider for AnthropicProvider {
 
         while let Some(item) = stream.next().await {
             let bytes = item.map_err(AiError::from_reqwest)?;
-            buffer.extend_from_slice(&bytes);
+            append_sse_bytes(&mut buffer, &bytes)?;
 
             for data in drain_sse_data_lines(&mut buffer) {
                 if data == "[DONE]" {

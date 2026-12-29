@@ -3,8 +3,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
-    build_http_client, decode_text_attachment, drain_sse_data_lines, flush_sse_buffer, AiError,
-    AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
+    append_sse_bytes, build_http_client, decode_text_attachment, drain_sse_data_lines,
+    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
 };
 
 /// Unified adapter for OpenAI, Groq, OpenRouter, DeepSeek, Together, LM Studio, and Ollama (`/v1`).
@@ -163,24 +163,24 @@ impl AiProvider for OpenAiCompatProvider {
 
         while let Some(item) = stream.next().await {
             let bytes = item.map_err(AiError::from_reqwest)?;
-            buffer.extend_from_slice(&bytes);
+            append_sse_bytes(&mut buffer, &bytes)?;
 
             for data in drain_sse_data_lines(&mut buffer) {
                 if data == "[DONE]" {
                     return Ok(full_text);
                 }
-                let parsed: Value = serde_json::from_str(&data)
-                    .map_err(|e| AiError::Parse(format!("OpenAI SSE JSON: {e}")))?;
-                if let Some(delta) = parsed
-                    .get("choices")
-                    .and_then(|c| c.get(0))
-                    .and_then(|c| c.get("delta"))
-                    .and_then(|d| d.get("content"))
-                    .and_then(|v| v.as_str())
-                {
-                    if !delta.is_empty() {
-                        full_text.push_str(delta);
-                        on_chunk(delta.to_string());
+                if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
+                    if let Some(delta) = parsed
+                        .get("choices")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("delta"))
+                        .and_then(|d| d.get("content"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if !delta.is_empty() {
+                            full_text.push_str(delta);
+                            on_chunk(delta.to_string());
+                        }
                     }
                 }
             }
