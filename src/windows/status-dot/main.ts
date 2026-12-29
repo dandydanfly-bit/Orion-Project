@@ -14,6 +14,12 @@ const menuStatus = document.getElementById("menu-status") as HTMLSpanElement | n
 const pillCursor = document.getElementById("pill-cursor") as HTMLSpanElement | null;
 const pillPrivacy = document.getElementById("pill-privacy") as HTMLSpanElement | null;
 const btnClearSnooze = document.getElementById("btn-clear-snooze") as HTMLButtonElement | null;
+const kbdShortcut = document.getElementById("kbd-shortcut") as HTMLSpanElement | null;
+
+function formatShortcutLabel(shortcut: string, hasError?: boolean | null): string {
+  if (hasError) return "2×Ctrl";
+  return shortcut.replace("CommandOrControl", "Ctrl");
+}
 
 let expanded = false;
 let hasBeenFocusedSinceExpand = false;
@@ -155,6 +161,9 @@ async function init() {
   try {
     const s = await orionIpc.getAppState();
     applyTheme(s.theme);
+    if (kbdShortcut) {
+      kbdShortcut.textContent = formatShortcutLabel(s.shortcut, Boolean(s.shortcut_error));
+    }
     applyStatus(s.status, {
       error: s.last_error,
       cursorOn: s.ai_cursor_enabled,
@@ -167,6 +176,9 @@ async function init() {
 
   await onPreferencesUpdated((prefs) => {
     applyTheme(prefs.theme);
+    if (kbdShortcut) {
+      kbdShortcut.textContent = formatShortcutLabel(prefs.shortcut, false);
+    }
   });
 
   await onStatusChanged((event) => {

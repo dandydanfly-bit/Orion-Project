@@ -1666,6 +1666,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 fn spawn_timer_watcher(app: AppHandle, state: AppState) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
             let (changed, cursor_visible) = {
@@ -1684,8 +1685,44 @@ fn spawn_timer_watcher(app: AppHandle, state: AppState) {
     });
 }
 
+/// Ensures only one Orion desktop instance runs per user session on Windows.
+/// The OS kernel automatically releases the named mutex if the process exits or crashes.
+#[cfg(target_os = "windows")]
+fn acquire_single_instance_guard() -> Option<isize> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = "Local\\OrionCompanionSingleInstanceMutex\0"
+        .encode_utf16()
+        .collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return Some(0); // Fail-open if OS refuses mutex creation.
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            return None;
+        }
+        Some(handle as isize)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn acquire_single_instance_guard() -> Option<isize> {
+    Some(0)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _instance_guard = match acquire_single_instance_guard() {
+        Some(h) => h,
+        None => {
+            eprintln!("[Orion] Instance lain sudah berjalan di System Tray. Menutup duplikat.");
+            return;
+        }
+    };
+
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
