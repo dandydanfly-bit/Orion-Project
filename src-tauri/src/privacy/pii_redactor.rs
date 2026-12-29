@@ -14,7 +14,7 @@ pub struct RedactionReport {
 }
 
 static RE_API_KEY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:sk-[a-zA-Z0-9_-]{20,}|AIza[0-9A-Za-z\-_]{30,}|ghp_[a-zA-Z0-9]{30,}|Bearer\s+[A-Za-z0-9\-._~+/]+=*)")
+    Regex::new(r"(?i)(?:sk-[a-zA-Z0-9_-]{20,}|gsk_[a-zA-Z0-9_-]{20,}|xai-[a-zA-Z0-9_-]{20,}|hf_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z\-_]{30,}|ghp_[a-zA-Z0-9]{30,}|github_pat_[a-zA-Z0-9_]{20,}|Bearer\s+[A-Za-z0-9\-._~+/]+=*)")
         .expect("valid api key regex")
 });
 
@@ -156,5 +156,15 @@ mod tests {
         let report = redact_pii(code, false);
         assert_eq!(report.total_redactions, 0);
         assert_eq!(report.redacted_text, code);
+    }
+
+    #[test]
+    fn redacts_groq_xai_and_hf_keys() {
+        let sample = "gsk_1234567890abcdefghij1234 xai-1234567890abcdefghij1234 hf_1234567890abcdefghij1234";
+        let report = redact_pii(sample, false);
+        assert_eq!(report.total_redactions, 3);
+        assert!(!report.redacted_text.contains("gsk_"));
+        assert!(!report.redacted_text.contains("xai-"));
+        assert!(!report.redacted_text.contains("hf_"));
     }
 }

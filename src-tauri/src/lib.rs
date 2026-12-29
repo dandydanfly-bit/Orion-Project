@@ -651,24 +651,22 @@ async fn activate_discovered_local_ai(
     base_url: String,
     model: String,
 ) -> Result<AppStateSnapshot, String> {
+    let validated = ai::validate_provider_config(ProviderConfig {
+        id: provider_id,
+        label,
+        kind: ProviderKind::Ollama,
+        base_url,
+        model,
+        fast_model: None,
+    })?;
     {
         let mut guard = state.inner.write().await;
-        if let Some(existing) = guard.providers.iter_mut().find(|p| p.id == provider_id) {
-            existing.label = label;
-            existing.kind = ProviderKind::Ollama;
-            existing.base_url = base_url;
-            existing.model = model;
+        if let Some(existing) = guard.providers.iter_mut().find(|p| p.id == validated.id) {
+            *existing = validated.clone();
         } else {
-            guard.providers.push(ProviderConfig {
-                id: provider_id.clone(),
-                label,
-                kind: ProviderKind::Ollama,
-                base_url,
-                model,
-                fast_model: None,
-            });
+            guard.providers.push(validated.clone());
         }
-        guard.preferences.active_provider_id = provider_id;
+        guard.preferences.active_provider_id = validated.id;
         guard.last_error = None;
         if guard.active_activity == Some(OrionStatus::Offline) {
             guard.active_activity = None;
@@ -1052,6 +1050,7 @@ async fn save_provider_config(
     state: State<'_, AppState>,
     config: ProviderConfig,
 ) -> Result<Vec<ProviderConfigView>, String> {
+    let config = ai::validate_provider_config(config)?;
     {
         let mut guard = state.inner.write().await;
         if let Some(existing) = guard.providers.iter_mut().find(|p| p.id == config.id) {

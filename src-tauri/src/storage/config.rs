@@ -49,5 +49,10 @@ pub fn save_config(app: &AppHandle, cfg: &PersistedConfig) -> Result<(), String>
     let path = config_path(app)?;
     let json = serde_json::to_string_pretty(cfg)
         .map_err(|e| format!("Gagal serialize config: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("Gagal menulis config: {e}"))
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, json).map_err(|e| format!("Gagal menulis temp config: {e}"))?;
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    fs::rename(&tmp_path, &path).map_err(|e| format!("Gagal mengganti file config: {e}"))
 }

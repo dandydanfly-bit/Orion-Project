@@ -106,6 +106,63 @@ pub trait AiProvider: Send + Sync {
     ) -> Result<String, AiError>;
 }
 
+/// Validates and sanitizes a `ProviderConfig` before persisting or activating it.
+/// Blocks non-HTTP(S) schemes, embedded credentials, and plaintext `http://` for non-loopback hosts.
+pub fn validate_provider_config(mut config: ProviderConfig) -> Result<ProviderConfig, String> {
+    config.id = config.id.trim().to_string();
+    config.label = config.label.trim().to_string();
+    config.model = config.model.trim().to_string();
+    config.base_url = config.base_url.trim().trim_end_matches('/').to_string();
+    config.fast_model = config
+        .fast_model
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if config.id.is_empty() {
+        return Err("ID provider tidak boleh kosong.".to_string());
+    }
+    if config.label.is_empty() {
+        return Err("Nama provider tidak boleh kosong.".to_string());
+    }
+    if config.model.is_empty() {
+        return Err("Nama model utama tidak boleh kosong.".to_string());
+    }
+
+    if config.kind == ProviderKind::Demo {
+        if config.base_url.is_empty() {
+            config.base_url = "demo://local".to_string();
+        }
+        return Ok(config);
+    }
+
+    if config.base_url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Base URL tidak boleh mengandung spasi atau karakter kontrol.".to_string());
+    }
+
+    let parsed = reqwest::Url::parse(&config.base_url)
+        .map_err(|_| "Base URL tidak valid. Gunakan format https://... atau http://localhost:...".to_string())?;
+
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Base URL tidak boleh menyertakan username/password.".to_string());
+    }
+
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "Base URL harus memiliki host yang valid.".to_string())?;
+
+    let is_loopback = matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]");
+
+    match parsed.scheme() {
+        "https" => Ok(config),
+        "http" if is_loopback => Ok(config),
+        "http" => Err(
+            "Endpoint remote wajib menggunakan https:// (http:// hanya diizinkan untuk localhost/127.0.0.1)."
+                .to_string(),
+        ),
+        other => Err(format!("Skema URL '{other}://' tidak didukung. Gunakan https://.")),
+    }
+}
+
 /// Builds the concrete `AiProvider` adapter for a configured BYOK slot.
 pub fn build_provider(
     config: &ProviderConfig,
@@ -307,5 +364,30 @@ mod tests {
         assert!(decoded.contains("[File: main.rs]"));
         assert!(decoded.contains("```rs"));
         assert!(decoded.contains("fn main()"));
+    }
+
+    #[test]
+    fn validates_provider_urls_safely() {
+        use super::validate_provider_config;
+        use crate::state::{ProviderConfig, ProviderKind};
+
+        let make = |kind: ProviderKind, url: &str| ProviderConfig {
+            id: "test".to_string(),
+            label: "Test".to_string(),
+            kind,
+            base_url: url.to_string(),
+            model: "m1".to_string(),
+            fast_model: None,
+        };
+
+        assert!(validate_provider_config(make(ProviderKind::OpenAiCompat, "https://api.groq.com/openai/v1/")).is_ok());
+        assert!(validate_provider_config(make(ProviderKind::Ollama, "http://127.0.0.1:11434/v1")).is_ok());
+        assert!(validate_provider_config(make(ProviderKind::Ollama, "http://localhost:1234/v1")).is_ok());
+        assert!(validate_provider_config(make(ProviderKind::Demo, "")).is_ok());
+
+        // Reject insecure remote HTTP, file://, and embedded credentials
+        assert!(validate_provider_config(make(ProviderKind::OpenAiCompat, "http://api.example.com/v1")).is_err());
+        assert!(validate_provider_config(make(ProviderKind::OpenAiCompat, "file:///C:/Windows/System32")).is_err());
+        assert!(validate_provider_config(make(ProviderKind::OpenAiCompat, "https://user:pass@api.example.com/v1")).is_err());
     }
 }
