@@ -25,9 +25,10 @@ Daftar aksi yang didukung:
   <orion_action>{"action":"focus_window","title":"Visual Studio Code"}</orion_action>
   <orion_action>{"action":"close_window","title":"Notepad"}</orion_action>
   <orion_action>{"action":"list_windows"}</orion_action>
-- Buka aplikasi / URL browser:
+- Buka aplikasi / URL / pencarian langsung di browser (Orion buka browser, klik kolom pencarian, dan ketik langsung):
   <orion_action>{"action":"open_app","app":"chrome"}</orion_action>
   <orion_action>{"action":"open_url","url":"https://youtube.com","browser":"chrome"}</orion_action>
+  <orion_action>{"action":"browser_search","query":"berita CNN terbaru hari ini","browser":"edge"}</orion_action>
 - Kontrol Mouse & Keyboard (layar nyata):
   <orion_action>{"action":"mouse_move","x":640,"y":360}</orion_action>
   <orion_action>{"action":"mouse_click","x":640,"y":360,"button":"left","double":false}</orion_action>
@@ -67,6 +68,11 @@ pub enum AgentAction {
     ListWindows,
     OpenUrl {
         url: String,
+        #[serde(default)]
+        browser: Option<String>,
+    },
+    BrowserSearch {
+        query: String,
         #[serde(default)]
         browser: Option<String>,
     },
@@ -137,6 +143,13 @@ impl AgentAction {
                 Some(b) if !b.trim().is_empty() => format!("Buka {url} ({b})"),
                 _ => format!("Buka {url}"),
             },
+            Self::BrowserSearch { query, browser } => {
+                let short: String = query.chars().take(34).collect();
+                match browser {
+                    Some(b) if !b.trim().is_empty() => format!("Cari \"{short}\" di {b}"),
+                    _ => format!("Cari \"{short}\" di browser"),
+                }
+            }
             Self::OpenApp { app, .. } => format!("Buka aplikasi {app}"),
             Self::MouseMove { x, y } => format!("Geser kursor ke ({x}, {y})"),
             Self::MouseClick { x, y, double, .. } => {
@@ -270,22 +283,74 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
         }
     }
 
-    // 2. Open URL / popular web destinations (with optional browser preference)
-    let wants_open = lower.contains("buka")
-        || lower.contains("open")
-        || lower.contains("browse")
-        || lower.contains("ke youtube")
-        || lower.contains("ke google");
+    // 2. Live Browser Search (e.g. "buka google edge, lakukan searching berita CNN terbaru hari ini")
+    let browser_pref = if lower.contains("edge") || lower.contains("msedge") {
+        Some("edge".to_string())
+    } else if lower.contains("chrome") {
+        Some("chrome".to_string())
+    } else if lower.contains("firefox") {
+        Some("firefox".to_string())
+    } else {
+        None
+    };
+
+    let search_markers = [
+        "lakukan searching ",
+        "searching ",
+        "search ",
+        "carikan ",
+        "cari ",
+    ];
+    let mut handled_search = false;
+    for marker in search_markers {
+        if let Some(pos) = lower.find(marker) {
+            let raw_after = user_msg[pos + marker.len()..].trim();
+            let mut cleaned = raw_after.to_string();
+            for suffix in [
+                " di google edge sekarang",
+                " di microsoft edge sekarang",
+                " di edge sekarang",
+                " di google chrome sekarang",
+                " di chrome sekarang",
+                " di google edge",
+                " di microsoft edge",
+                " di edge",
+                " di google chrome",
+                " di chrome",
+                " sekarang",
+            ] {
+                if cleaned.to_ascii_lowercase().ends_with(suffix) {
+                    let cut = cleaned.len().saturating_sub(suffix.len());
+                    cleaned.truncate(cut);
+                    cleaned = cleaned.trim().to_string();
+                }
+            }
+            let cleaned = cleaned
+                .trim_start_matches("tentang ")
+                .trim_start_matches("terkait ")
+                .trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',' || c == '?')
+                .trim()
+                .to_string();
+            if cleaned.chars().count() >= 2 {
+                actions.push(AgentAction::BrowserSearch {
+                    query: cleaned,
+                    browser: browser_pref.clone(),
+                });
+                handled_search = true;
+                break;
+            }
+        }
+    }
+
+    // 3. Open URL / popular web destinations (with optional browser preference)
+    let wants_open = !handled_search
+        && (lower.contains("buka")
+            || lower.contains("open")
+            || lower.contains("browse")
+            || lower.contains("ke youtube")
+            || lower.contains("ke google"));
     if wants_open {
-        let browser = if lower.contains("chrome") {
-            Some("chrome".to_string())
-        } else if lower.contains("edge") {
-            Some("edge".to_string())
-        } else if lower.contains("firefox") {
-            Some("firefox".to_string())
-        } else {
-            None
-        };
+        let browser = browser_pref;
 
         let mut opened_url = false;
         let known_sites: &[(&str, &str)] = &[
@@ -409,6 +474,9 @@ pub fn execute_action(action: &AgentAction) -> Result<String, String> {
             let safe_url = validate_browser_url(url)?;
             open_url_os(&safe_url, browser.as_deref())
         }
+        AgentAction::BrowserSearch { query, browser } => {
+            browser_search_interactive_os(query, browser.as_deref())
+        }
         AgentAction::OpenApp { app, args } => open_app_os(app, args.as_deref().unwrap_or(&[])),
         AgentAction::MinimizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Minimize),
         AgentAction::MaximizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Maximize),
@@ -482,6 +550,82 @@ enum WindowOp {
     Maximize,
     Focus,
     Close,
+}
+
+/// Returns approximate logical screen coordinates of the foreground window's address/search bar
+/// so Orion's visual cursor glides right onto the browser's search bar before typing!
+#[cfg(target_os = "windows")]
+pub fn foreground_address_bar_coords() -> Option<(f64, f64)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        let w = (rect.right - rect.left).max(200) as f64;
+        let x = rect.left as f64 + (w * 0.36);
+        let y = rect.top as f64 + 54.0;
+        Some((x.max(24.0), y.max(24.0)))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn foreground_address_bar_coords() -> Option<(f64, f64)> {
+    None
+}
+
+/// Interactive browser search: opens/focuses Edge/Chrome, focuses the address bar (`Ctrl+L`),
+/// types the search query live character-by-character, and presses `Enter`.
+fn browser_search_interactive_os(query: &str, browser: Option<&str>) -> Result<String, String> {
+    let clean_query = query.trim();
+    if clean_query.is_empty() {
+        return Err("Kata kunci pencarian kosong.".to_string());
+    }
+    let app_name = match browser.unwrap_or("edge").trim().to_ascii_lowercase().as_str() {
+        "chrome" | "google chrome" => "chrome",
+        "firefox" => "firefox",
+        _ => "edge",
+    };
+
+    // Launch/activate the requested browser.
+    open_app_os(app_name, &[])?;
+    std::thread::sleep(Duration::from_millis(950));
+
+    // Focus the address bar reliably via Ctrl+L, move physical cursor near it, type live, press Enter.
+    if let Some((bx, by)) = foreground_address_bar_coords() {
+        let _ = mouse_move_os(bx as i32, by as i32);
+        std::thread::sleep(Duration::from_millis(90));
+    }
+    let _ = press_keys_os("Ctrl+L");
+    std::thread::sleep(Duration::from_millis(120));
+    type_unicode_humanized_os(clean_query)?;
+    std::thread::sleep(Duration::from_millis(100));
+    press_keys_os("Enter")?;
+
+    Ok(format!("Mengetik & mencari \"{clean_query}\" di {app_name}."))
+}
+
+/// Types text character-by-character (~18ms/char) so the user can watch Orion type live on screen.
+#[cfg(target_os = "windows")]
+fn type_unicode_humanized_os(text: &str) -> Result<String, String> {
+    let mut buf = [0u8; 4];
+    for ch in text.chars().take(240) {
+        let s = ch.encode_utf8(&mut buf);
+        type_unicode_os(s)?;
+        std::thread::sleep(Duration::from_millis(18));
+    }
+    Ok(format!("Mengetik {} karakter.", text.chars().count()))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn type_unicode_humanized_os(text: &str) -> Result<String, String> {
+    type_unicode_os(text)
 }
 
 #[cfg(target_os = "windows")]
@@ -1102,6 +1246,17 @@ mod tests {
                 url: "https://youtube.com".to_string(),
                 browser: Some("chrome".to_string())
             }
+        );
+
+        let a3 = infer_direct_actions(
+            "buka google edge, lakukan searching berita terkait CNN terbaru hari ini di google edge sekarang",
+        );
+        assert_eq!(
+            a3,
+            vec![AgentAction::BrowserSearch {
+                query: "berita terkait CNN terbaru hari ini".to_string(),
+                browser: Some("edge".to_string())
+            }]
         );
     }
 }

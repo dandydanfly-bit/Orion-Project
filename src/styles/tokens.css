@@ -254,9 +254,15 @@ textarea {
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
-textarea:focus-visible {
+textarea:not(.orion-pill-input):focus-visible {
   outline: 2px solid var(--ui-accent-border);
   outline-offset: 1px;
+}
+
+.orion-pill-input:focus,
+.orion-pill-input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 /* Shared Glass & Surface Primitives */

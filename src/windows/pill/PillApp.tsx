@@ -556,7 +556,7 @@ export function PillApp() {
               ? "Lepaskan file/gambar di sini…"
               : "Tanya Orion, geser file, atau paste screenshot…"
           }
-          className="flex-1 bg-transparent outline-none resize-none text-[13.5px] leading-6"
+          className="orion-pill-input flex-1 bg-transparent outline-none resize-none text-[13.5px] leading-6"
           style={{ color: "var(--orion-text-primary)" }}
           autoFocus
         />

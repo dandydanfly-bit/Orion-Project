@@ -1365,9 +1365,25 @@ async fn send_chat_message(
         })
         .collect();
 
+    // Detect direct OS actions immediately so Orion executes them at t=0 (zero 20s LLM wait!)
+    // and skips heavy screenshot uploads when the user only issued a direct desktop command.
+    let immediate_actions = if os_agent_on {
+        agent::infer_direct_actions(&payload.user_message)
+    } else {
+        Vec::new()
+    };
+    let lower_user = payload.user_message.to_ascii_lowercase();
+    let explicitly_asks_screen = lower_user.contains("layar")
+        || lower_user.contains("screen")
+        || lower_user.contains("lihat")
+        || lower_user.contains("tampilan")
+        || lower_user.contains("gambar");
+
     // Auto-attach latest RAM screen frame when user toggles Eye ON and privacy permits.
     let mut screen_context: Option<Attachment> = None;
-    let should_attach_screen = payload.attach_screen_context.unwrap_or(false) && screen_on;
+    let should_attach_screen = payload.attach_screen_context.unwrap_or(false)
+        && screen_on
+        && (immediate_actions.is_empty() || explicitly_asks_screen);
     if should_attach_screen {
         let enforce_guard = privacy_on && !allow_once;
         let cached = {
@@ -1435,6 +1451,83 @@ async fn send_chat_message(
     let user_msg_for_agent = outbound_message.clone();
     let app_for_task = app.clone();
     let state_for_task = state.inner().clone();
+    let ran_immediate = !immediate_actions.is_empty();
+
+    // Launch direct OS actions immediately at t=0 in parallel with LLM streaming!
+    if ran_immediate {
+        let app_imm = app.clone();
+        let state_imm = state.inner().clone();
+        let req_imm = request_id.clone();
+        tauri::async_runtime::spawn(async move {
+            let is_privacy_paused = {
+                let guard = state_imm.inner.read().await;
+                guard.privacy_guard_paused
+                    && guard.preferences.auto_privacy_protect
+                    && !guard.is_allow_once_active()
+            };
+            let (sw, sh) = primary_screen_logical_size(&app_imm);
+            let total = immediate_actions.len();
+            for (idx, act) in immediate_actions.into_iter().enumerate() {
+                let label = act.display_label();
+                if is_privacy_paused {
+                    let _ = app_imm.emit(
+                        agent::EVENT_AGENT_ACTION,
+                        agent::AgentActionResultEvent {
+                            request_id: req_imm.clone(),
+                            step: idx + 1,
+                            total,
+                            label,
+                            ok: false,
+                            output: "Diblokir oleh Auto-Privacy Protect (jendela sensitif).".to_string(),
+                        },
+                    );
+                    continue;
+                }
+                let (cx, cy) = act
+                    .target_coords()
+                    .or_else(agent::foreground_address_bar_coords)
+                    .unwrap_or((sw * 0.42, 62.0));
+                {
+                    let mut guard = state_imm.inner.write().await;
+                    guard.cursor_x = cx.clamp(32.0, (sw - 96.0).max(32.0));
+                    guard.cursor_y = cy.clamp(32.0, (sh - 64.0).max(32.0));
+                    guard.cursor_mode = CursorMode::Pointing;
+                    guard.cursor_hint = Some(label.clone());
+                }
+                state_imm.emit_cursor(&app_imm).await;
+
+                let exec_res = tokio::task::spawn_blocking(move || agent::execute_action(&act))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                let (ok, output) = match exec_res {
+                    Ok(o) => (true, o),
+                    Err(e) => (false, e),
+                };
+                if let Some((bx, by)) = agent::foreground_address_bar_coords() {
+                    let mut guard = state_imm.inner.write().await;
+                    guard.cursor_x = bx.clamp(32.0, (sw - 96.0).max(32.0));
+                    guard.cursor_y = by.clamp(32.0, (sh - 64.0).max(32.0));
+                }
+                let _ = app_imm.emit(
+                    agent::EVENT_AGENT_ACTION,
+                    agent::AgentActionResultEvent {
+                        request_id: req_imm.clone(),
+                        step: idx + 1,
+                        total,
+                        label,
+                        ok,
+                        output,
+                    },
+                );
+            }
+            {
+                let mut guard = state_imm.inner.write().await;
+                guard.cursor_mode = CursorMode::Idle;
+                guard.cursor_hint = Some("Aksi selesai ✓".to_string());
+            }
+            state_imm.emit_cursor(&app_imm).await;
+        });
+    }
 
     let mut system_prompt = payload
         .system_prompt
@@ -1536,10 +1629,9 @@ async fn send_chat_message(
                     },
                 );
 
-                // Execute any <orion_action>{...}</orion_action> directives emitted by Orion,
-                // falling back to deterministic direct-intent execution if a free/small LLM
-                // forgot the XML tags on a clear OS command (e.g. "minimize file explorer").
-                if os_agent_on {
+                // Execute any <orion_action>{...}</orion_action> directives emitted by Orion
+                // (skipped if already executed immediately at t=0 to avoid duplicate runs).
+                if os_agent_on && !ran_immediate {
                     let mut actions = agent::extract_agent_actions(&full_text);
                     if actions.is_empty() {
                         actions = agent::infer_direct_actions(&user_msg_for_agent);
