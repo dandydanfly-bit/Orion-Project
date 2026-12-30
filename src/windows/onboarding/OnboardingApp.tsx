@@ -529,18 +529,23 @@ export function OnboardingApp() {
 
             <div className="orion-card p-3.5 flex flex-col gap-2.5">
               <div className="text-xs font-semibold">Mode Aktivasi Mikrofon</div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 {(
                   [
                     {
                       id: "push_to_talk",
                       label: "Push-to-Talk",
-                      sub: "Paling aman & hemat kuota",
+                      sub: "Paling aman & hemat",
                     },
                     {
                       id: "wake_word",
-                      label: 'Always-On ("Hey Orion")',
-                      sub: "Hands-free di background",
+                      label: '"Hey Orion"',
+                      sub: "Panggil nama Orion",
+                    },
+                    {
+                      id: "full_mic",
+                      label: "Full Mic On",
+                      sub: "100% aktif tanpa ulang nama",
                     },
                   ] as { id: VoiceMode; label: string; sub: string }[]
                 ).map((m) => {
@@ -549,7 +554,15 @@ export function OnboardingApp() {
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => void updatePrefs({ voice_mode: m.id })}
+                      onClick={() =>
+                        void updatePrefs({
+                          voice_mode: m.id,
+                          voice_listening_enabled:
+                            m.id === "wake_word" || m.id === "full_mic"
+                              ? true
+                              : prefs.voice_listening_enabled,
+                        })
+                      }
                       className={`orion-chip flex-col items-start gap-0.5 py-2 px-3 ${
                         active ? "orion-chip-active" : ""
                       }`}

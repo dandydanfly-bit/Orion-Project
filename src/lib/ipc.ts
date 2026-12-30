@@ -18,7 +18,7 @@ export type ThemeMode = "auto" | "dark" | "light";
 
 export type DotPosition = "top_center" | "top_left" | "top_right";
 
-export type VoiceMode = "push_to_talk" | "wake_word";
+export type VoiceMode = "push_to_talk" | "wake_word" | "full_mic";
 
 export interface ProviderConfig {
   id: string;

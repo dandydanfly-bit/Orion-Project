@@ -23,7 +23,7 @@ import {
 import { applyTheme } from "../../lib/theme";
 import { MarkdownView } from "./MarkdownView";
 import { speakText, stopSpeaking } from "./tts";
-import { startWakeWordListener } from "./wakeword";
+import { startContinuousVoiceListener } from "./wakeword";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_DOM_MESSAGES = 16;
@@ -76,7 +76,7 @@ export function PillApp() {
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
   const [agentActions, setAgentActions] = useState<AgentActionResultEvent[]>([]);
   const [wakeWordActive, setWakeWordActive] = useState(false);
-  const [voiceMode, setVoiceMode] = useState<"push_to_talk" | "wake_word">("push_to_talk");
+  const [voiceMode, setVoiceMode] = useState<"push_to_talk" | "wake_word" | "full_mic">("push_to_talk");
   const [primaryVoiceLang, setPrimaryVoiceLang] = useState("id-ID");
 
   const activeReqRef = useRef<string | null>(null);
@@ -447,18 +447,22 @@ export function PillApp() {
     }
   }
 
-  // Always-On "Hey Orion" Wake-Word listener (automatically suspended during Snooze or PTT).
+  // Continuous Voice listener ("Hey Orion" wake-word OR 100% Full Mic On conversation mode).
+  // Automatically suspends during Snooze, PTT recording, streaming, or TTS playback (no echo loop).
   const dispatchRef = useRef(dispatchPromptText);
   dispatchRef.current = dispatchPromptText;
   const voiceClickRef = useRef(handleVoiceClick);
   voiceClickRef.current = handleVoiceClick;
 
   useEffect(() => {
+    const isContinuousMode = voiceMode === "wake_word" || voiceMode === "full_mic";
     const shouldListen =
       Boolean(appState?.voice_listening_enabled) &&
-      voiceMode === "wake_word" &&
+      isContinuousMode &&
       !recording &&
       !transcribing &&
+      !streaming &&
+      !speaking &&
       appState?.status !== "snooze";
 
     if (!shouldListen) {
@@ -466,7 +470,8 @@ export function PillApp() {
       return;
     }
 
-    const ctrl = startWakeWordListener({
+    const ctrl = startContinuousVoiceListener({
+      mode: voiceMode,
       lang: primaryVoiceLang,
       onCommand: (cmd) => {
         void orionIpc.showPillWindow();
@@ -492,6 +497,8 @@ export function PillApp() {
     primaryVoiceLang,
     recording,
     transcribing,
+    streaming,
+    speaking,
   ]);
 
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
@@ -974,7 +981,7 @@ export function PillApp() {
                     color: "var(--ui-success-text)",
                   }}
                 >
-                  Hey Orion ON
+                  {voiceMode === "full_mic" ? "Full Mic ON" : "Hey Orion ON"}
                 </span>
               )}
             </div>

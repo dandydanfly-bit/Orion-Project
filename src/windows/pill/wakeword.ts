@@ -1,6 +1,9 @@
 /**
- * Lightweight continuous hands-free "Hey Orion" wake-word listener using WebView2's native
- * SpeechRecognition engine (0 KB bundle overhead, hard-stopped immediately on Snooze or disable).
+ * Lightweight continuous hands-free voice listener using WebView2's native SpeechRecognition:
+ * - `wake_word`: listens for "Hey Orion" (including Indonesian phonetic variants like "Hai Rion",
+ *   "Halo Orian", "Hey Orin").
+ * - `full_mic`: 100% continuous conversation mode — sends every spoken sentence directly to Orion
+ *   without repeating "Hey Orion" until Voice Listening is turned OFF, Snoozed, or laptop mic (F9) is muted.
  */
 
 interface SpeechRecognitionAlternativeLike {
@@ -35,8 +38,10 @@ interface SpeechRecognitionLike {
 
 type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 
-const WAKE_REGEX = /\b(?:hey|hei|hai|halo|helo|ok|oke)\s+orion\b[,.:!?\s-]*(.*)/i;
-const DIRECT_ORION_REGEX = /^\s*orion\b[,.:!?\s-]+(.+)/i;
+// Matches Indonesian/English phonetic variations ("Hey Orion", "Hai Rion", "Halo Orian", "Oke Orin")
+const WAKE_REGEX =
+  /\b(?:hey|hei|hai|halo|helo|hi|ok|oke)\s+(?:orion|rion|orian|orin|oryon|o\s+rion)\b[,.:!?\s-]*(.*)/i;
+const DIRECT_ORION_REGEX = /^\s*(?:orion|rion|orian|oryon)\b[,.:!?\s-]+(.+)/i;
 
 export function parseWakeUtterance(raw: string): { matched: boolean; command: string } {
   const clean = raw.trim();
@@ -57,7 +62,8 @@ export interface WakeWordController {
   stop: () => void;
 }
 
-export function startWakeWordListener(opts: {
+export function startContinuousVoiceListener(opts: {
+  mode: "wake_word" | "full_mic";
   lang: string;
   onCommand: (command: string) => void;
   onWakeOnly: () => void;
@@ -87,13 +93,22 @@ export function startWakeWordListener(opts: {
         for (let i = ev.resultIndex; i < ev.results.length; i++) {
           const res = ev.results[i];
           if (!res?.isFinal) continue;
-          const transcript = res[0]?.transcript ?? "";
-          const parsed = parseWakeUtterance(transcript);
-          if (parsed.matched) {
-            if (parsed.command.length >= 2) {
-              opts.onCommand(parsed.command);
-            } else {
-              opts.onWakeOnly();
+          const transcript = (res[0]?.transcript ?? "").trim();
+          if (transcript.length < 2) continue;
+
+          if (opts.mode === "full_mic") {
+            // Strip optional wake prefix if user happened to say "Orion, ..." anyway
+            const parsed = parseWakeUtterance(transcript);
+            const cleanCmd = parsed.matched && parsed.command.length >= 2 ? parsed.command : transcript;
+            opts.onCommand(cleanCmd);
+          } else {
+            const parsed = parseWakeUtterance(transcript);
+            if (parsed.matched) {
+              if (parsed.command.length >= 2) {
+                opts.onCommand(parsed.command);
+              } else {
+                opts.onWakeOnly();
+              }
             }
           }
         }
@@ -109,16 +124,15 @@ export function startWakeWordListener(opts: {
         if (stopped) return;
         restartTimer = window.setTimeout(() => {
           launch();
-        }, 700);
+        }, 500);
       };
 
       rec.start();
     } catch {
-      // Ignore transient startup errors; retry calmly if still enabled.
       if (!stopped) {
         restartTimer = window.setTimeout(() => {
           launch();
-        }, 2000);
+        }, 1600);
       }
     }
   };

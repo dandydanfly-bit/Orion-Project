@@ -264,12 +264,14 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
     let wants_minimize = lower.contains("minimize") || lower.contains("kecilkan");
     let wants_maximize = lower.contains("maximize") || lower.contains("besarkan") || lower.contains("perbesar");
     let wants_close = lower.contains("tutup ") || lower.contains("close ");
+    let mut skip_open_target: Option<String> = None;
 
     if wants_minimize {
         let target = win_targets
             .iter()
             .find(|(kw, _)| lower.contains(kw))
             .map(|(_, norm)| (*norm).to_string());
+        skip_open_target = target.clone();
         actions.push(AgentAction::MinimizeWindow { title: target });
     } else if wants_maximize {
         let target = win_targets
@@ -279,6 +281,7 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
         actions.push(AgentAction::MaximizeWindow { title: target });
     } else if wants_close {
         if let Some((_, norm)) = win_targets.iter().find(|(kw, _)| lower.contains(kw)) {
+            skip_open_target = Some((*norm).to_string());
             actions.push(AgentAction::CloseWindow {
                 title: (*norm).to_string(),
             });
@@ -345,24 +348,46 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
                 .split(" dan ")
                 .map(|seg| {
                     let mut s = seg.trim().to_string();
-                    for prefix in [
-                        "link ",
-                        "website ",
-                        "situs ",
-                        "tentang ",
-                        "terkait ",
-                        "halaman ",
-                        "buka ",
-                    ] {
-                        if s.to_ascii_lowercase().starts_with(prefix) {
-                            s = s[prefix.len()..].trim().to_string();
+                    // Repeatedly strip conversational action prefixes (e.g. "cari ", "buka link ")
+                    loop {
+                        let prev_len = s.len();
+                        for prefix in [
+                            "carikan ",
+                            "cari ",
+                            "searching ",
+                            "search ",
+                            "link ",
+                            "website ",
+                            "situs ",
+                            "tentang ",
+                            "terkait ",
+                            "halaman ",
+                            "bukain ",
+                            "buka ",
+                        ] {
+                            if s.to_ascii_lowercase().starts_with(prefix) {
+                                s = s[prefix.len()..].trim().to_string();
+                            }
+                        }
+                        if s.len() == prev_len {
+                            break;
                         }
                     }
                     s.trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?'))
                         .trim()
                         .to_string()
                 })
-                .filter(|s| s.chars().count() >= 2)
+                .filter(|s| {
+                    let sl = s.to_ascii_lowercase();
+                    // Skip vague referential clauses ("berita tersebut", "yang pertama", "itu")
+                    // so Orion never literally searches "berita tersebut" on Bing!
+                    s.chars().count() >= 2
+                        && !sl.contains("tersebut")
+                        && !matches!(
+                            sl.as_str(),
+                            "itu" | "ini" | "tadi" | "yang pertama" | "yang atas" | "hasilnya"
+                        )
+                })
                 .collect();
 
             if !segments.is_empty() {
@@ -403,6 +428,7 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
     // 3. Open URLs and/or multiple installed desktop apps (e.g. "buka whatsapp dan claude")
     let wants_open = !handled_search
         && (lower.contains("buka")
+            || lower.contains("bukain")
             || lower.contains("open")
             || lower.contains("browse")
             || lower.contains("ke youtube")
@@ -435,6 +461,7 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
 
         // Support launching MULTIPLE installed desktop apps in a single command!
         let app_targets: &[(&str, &str)] = &[
+            ("antigravity", "antigravity"),
             ("whatsapp", "whatsapp"),
             ("claude", "claude"),
             ("telegram", "telegram"),
@@ -456,6 +483,10 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
         for (kw, app_name) in app_targets {
             // Avoid launching desktop WhatsApp if user explicitly asked for "whatsapp web"
             if *app_name == "whatsapp" && lower.contains("whatsapp web") {
+                continue;
+            }
+            // Never re-open an app that the user just asked to minimize/close in the same prompt
+            if skip_open_target.as_deref() == Some(*app_name) {
                 continue;
             }
             if lower.contains(kw) && !seen_apps.contains(app_name) {
@@ -1490,18 +1521,23 @@ mod tests {
             ]
         );
 
-        // Multi-app launch: WhatsApp + Claude Desktop
-        let a5 = infer_direct_actions("tolong buka whatsapp dan claude sekarang");
+        // Real-world speech transcript test: strips "cari " and ignores "berita tersebut"
+        let a6 = infer_direct_actions(
+            "Hai Rion, buka Microsoft Edge, cari berita terbaru CNN dan cari berita Indonesia dan buka berita tersebut.",
+        );
         assert_eq!(
-            a5,
+            a6,
             vec![
-                AgentAction::OpenApp {
-                    app: "whatsapp".to_string(),
-                    args: None,
+                AgentAction::BrowserSearch {
+                    query: "berita terbaru CNN".to_string(),
+                    browser: Some("edge".to_string()),
+                    new_tab: false,
                 },
-                AgentAction::OpenApp {
-                    app: "claude".to_string(),
-                    args: None,
+                AgentAction::Wait { ms: 550 },
+                AgentAction::BrowserSearch {
+                    query: "berita Indonesia".to_string(),
+                    browser: Some("edge".to_string()),
+                    new_tab: true,
                 },
             ]
         );

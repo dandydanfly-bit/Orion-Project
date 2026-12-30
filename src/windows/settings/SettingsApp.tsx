@@ -1391,12 +1391,21 @@ export function SettingsApp() {
                     [
                       { id: "push_to_talk", label: "Push-to-Talk" },
                       { id: "wake_word", label: 'Always-On ("Hey Orion")' },
+                      { id: "full_mic", label: "Full Mic On (100% Aktif)" },
                     ] as { id: VoiceMode; label: string }[]
                   ).map((m) => (
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => void savePrefs({ voice_mode: m.id })}
+                      onClick={() =>
+                        void savePrefs({
+                          voice_mode: m.id,
+                          voice_listening_enabled:
+                            m.id === "wake_word" || m.id === "full_mic"
+                              ? true
+                              : prefs.voice_listening_enabled,
+                        })
+                      }
                       className={`orion-chip px-3.5 py-2 ${
                         prefs.voice_mode === m.id ? "orion-chip-active" : ""
                       }`}

@@ -130,6 +130,7 @@ pub enum DotPosition {
 pub enum VoiceMode {
     PushToTalk,
     WakeWord,
+    FullMic,
 }
 
 /// Non-secret metadata for a BYOK AI provider. API keys live strictly in OS Keychain.
