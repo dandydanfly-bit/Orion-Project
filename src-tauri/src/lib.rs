@@ -30,7 +30,7 @@ use crate::ai::{
     build_provider, AiChunkEvent, Attachment, ChatMessage, ChatRequest, ChatRole,
     DEFAULT_SYSTEM_PROMPT,
 };
-use crate::audio::transcribe_audio;
+use crate::audio::{spawn_continuous_voice_loop, transcribe_audio};
 use crate::privacy::{redact_pii, RedactionReport};
 use crate::proactive::{spawn_proactive_and_recovery_loop, ProactiveOfferEvent, EVENT_PROACTIVE_OFFER};
 use crate::screen::{capture_clean_frame_now, spawn_screen_watcher};
@@ -299,14 +299,27 @@ fn register_shortcut_safe(
 
 // --- Tauri IPC Commands ---
 
-pub fn primary_screen_logical_size(app: &AppHandle) -> (f64, f64) {
+pub fn primary_screen_metrics(app: &AppHandle) -> (f64, f64, f64) {
     app.get_webview_window(AI_CURSOR_WINDOW)
         .and_then(|win| win.primary_monitor().ok().flatten())
         .map(|m| {
             let s = m.scale_factor();
-            (m.size().width as f64 / s, m.size().height as f64 / s)
+            (m.size().width as f64 / s, m.size().height as f64 / s, s)
         })
-        .unwrap_or((1280.0, 720.0))
+        .unwrap_or((1280.0, 720.0, 1.0))
+}
+
+pub fn primary_screen_logical_size(app: &AppHandle) -> (f64, f64) {
+    let (w, h, _) = primary_screen_metrics(app);
+    (w, h)
+}
+
+pub fn show_pill_internal(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(PILL_WINDOW) {
+        position_pill(app);
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
 }
 
 #[tauri::command]
@@ -920,11 +933,7 @@ fn toggle_pill_window(app: AppHandle) {
 
 #[tauri::command]
 fn show_pill_window(app: AppHandle) {
-    if let Some(win) = app.get_webview_window(PILL_WINDOW) {
-        position_pill(&app);
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
+    show_pill_internal(&app);
 }
 
 #[tauri::command]
@@ -1474,7 +1483,7 @@ async fn send_chat_message(
                     && guard.preferences.auto_privacy_protect
                     && !guard.is_allow_once_active()
             };
-            let (sw, sh) = primary_screen_logical_size(&app_imm);
+            let (sw, sh, scale) = primary_screen_metrics(&app_imm);
             let total = immediate_actions.len();
             for (idx, act) in immediate_actions.into_iter().enumerate() {
                 let label = act.display_label();
@@ -1492,18 +1501,22 @@ async fn send_chat_message(
                     );
                     continue;
                 }
-                let (cx, cy) = act
-                    .target_coords()
-                    .or_else(agent::foreground_address_bar_coords)
-                    .unwrap_or((sw * 0.42, 62.0));
+                let act_for_target = act.clone();
+                let (cx, cy) = tokio::task::spawn_blocking(move || {
+                    agent::resolve_action_visual_target(&act_for_target, sw, sh, scale)
+                })
+                .await
+                .unwrap_or((sw * 0.42, 62.0));
                 {
                     let mut guard = state_imm.inner.write().await;
-                    guard.cursor_x = cx.clamp(32.0, (sw - 96.0).max(32.0));
-                    guard.cursor_y = cy.clamp(32.0, (sh - 64.0).max(32.0));
+                    guard.cursor_x = cx.clamp(16.0, (sw - 40.0).max(16.0));
+                    guard.cursor_y = cy.clamp(12.0, (sh - 32.0).max(12.0));
                     guard.cursor_mode = CursorMode::Pointing;
                     guard.cursor_hint = Some(label.clone());
                 }
                 state_imm.emit_cursor(&app_imm).await;
+                // Smooth visual glide anticipation so the user sees Orion's cursor land on the exact button!
+                tokio::time::sleep(std::time::Duration::from_millis(380)).await;
 
                 let exec_res = tokio::task::spawn_blocking(move || agent::execute_action(&act))
                     .await
@@ -1512,11 +1525,6 @@ async fn send_chat_message(
                     Ok(o) => (true, o),
                     Err(e) => (false, e),
                 };
-                if let Some((bx, by)) = agent::foreground_address_bar_coords() {
-                    let mut guard = state_imm.inner.write().await;
-                    guard.cursor_x = bx.clamp(32.0, (sw - 96.0).max(32.0));
-                    guard.cursor_y = by.clamp(32.0, (sh - 64.0).max(32.0));
-                }
                 let _ = app_imm.emit(
                     agent::EVENT_AGENT_ACTION,
                     agent::AgentActionResultEvent {
@@ -1653,7 +1661,7 @@ async fn send_chat_message(
                                 && guard.preferences.auto_privacy_protect
                                 && !guard.is_allow_once_active()
                         };
-                        let (sw, sh) = primary_screen_logical_size(&app_for_task);
+                        let (sw, sh, scale) = primary_screen_metrics(&app_for_task);
                         for (idx, act) in actions.into_iter().enumerate() {
                             let label = act.display_label();
                             if is_privacy_paused {
@@ -1670,15 +1678,21 @@ async fn send_chat_message(
                                 );
                                 continue;
                             }
-                            let (cx, cy) = act.target_coords().unwrap_or((sw * 0.72, sh * 0.30));
+                            let act_for_target = act.clone();
+                            let (cx, cy) = tokio::task::spawn_blocking(move || {
+                                agent::resolve_action_visual_target(&act_for_target, sw, sh, scale)
+                            })
+                            .await
+                            .unwrap_or((sw * 0.72, sh * 0.30));
                             {
                                 let mut guard = state_for_task.inner.write().await;
-                                guard.cursor_x = cx.clamp(32.0, (sw - 96.0).max(32.0));
-                                guard.cursor_y = cy.clamp(32.0, (sh - 64.0).max(32.0));
+                                guard.cursor_x = cx.clamp(16.0, (sw - 40.0).max(16.0));
+                                guard.cursor_y = cy.clamp(12.0, (sh - 32.0).max(12.0));
                                 guard.cursor_mode = CursorMode::Pointing;
                                 guard.cursor_hint = Some(label.clone());
                             }
                             state_for_task.emit_cursor(&app_for_task).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(380)).await;
 
                             let exec_res =
                                 tokio::task::spawn_blocking(move || agent::execute_action(&act))
@@ -2048,10 +2062,12 @@ pub fn run() {
                 toggle_pill_internal(&app_for_hook);
             });
 
-            // Background engines: timer expiry, Smart Screen Awareness (`xcap`), Proactive Pair-Mode + Recovery.
+            // Background engines: timer expiry, Smart Screen Awareness (`xcap`),
+            // Proactive Pair-Mode + Recovery, and Native Continuous Voice (`cpal` VAD).
             spawn_timer_watcher(app.handle().clone(), app_state.clone());
             spawn_screen_watcher(app.handle().clone(), app_state.clone());
             spawn_proactive_and_recovery_loop(app.handle().clone(), app_state.clone());
+            spawn_continuous_voice_loop(app.handle().clone(), app_state.clone());
 
             // Pre-warm system specs cache asynchronously (non-blocking).
             let cache_slot = app_state.cached_system_summary.clone();

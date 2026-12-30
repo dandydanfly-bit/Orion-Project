@@ -389,6 +389,10 @@ export function onPillPrefill(handler: (prompt: string) => void): Promise<Unlist
   return listen<string>(ORION_EVENTS.PILL_PREFILL, (e) => handler(e.payload));
 }
 
+export function onVoiceTranscript(handler: (transcript: string) => void): Promise<UnlistenFn> {
+  return listen<string>(ORION_EVENTS.VOICE_TRANSCRIPT, (e) => handler(e.payload));
+}
+
 export function onAgentAction(
   handler: (event: AgentActionResultEvent) => void,
 ): Promise<UnlistenFn> {

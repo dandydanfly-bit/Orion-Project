@@ -3,21 +3,82 @@
 //! dropped when recording stops or Snooze activates so the OS hardware mic LED turns off.
 
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use hound::{SampleFormat, WavSpec, WavWriter};
+use regex::Regex;
 use reqwest::multipart::{Form, Part};
 use serde_json::{json, Value};
+use std::sync::LazyLock;
+use tauri::{AppHandle, Emitter};
 
-use crate::state::{ProviderConfig, ProviderKind};
+use crate::state::{AppState, OrionStatus, ProviderConfig, ProviderKind, VoiceMode, EVENT_PILL_PREFILL, EVENT_VOICE_TRANSCRIPT};
 
 const MAX_RECORD_SECONDS: usize = 90;
 const VAD_RMS_THRESHOLD: f32 = 0.008;
+const CONTINUOUS_SPEECH_START_RMS: f32 = 0.016;
+const CONTINUOUS_SILENCE_STOP_RMS: f32 = 0.011;
+const CONTINUOUS_SILENCE_ENDPOINT_MS: u64 = 1050;
+const CONTINUOUS_MAX_UTTERANCE_SECS: f32 = 12.0;
+
+static RE_WAKE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:hey|hei|hai|halo|helo|hi|ok|oke)\s+(?:orion|rion|orian|orin|oryon|o\s+rion)\b[,.:!?\s-]*(.*)",
+    )
+    .expect("valid wake regex")
+});
+
+static RE_DIRECT_ORION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:orion|rion|orian|oryon)\b[,.:!?\s-]+(.+)").expect("valid direct regex")
+});
+
+/// Parses wake-word utterances including Indonesian phonetic variants ("Hai Rion", "Hey Orion").
+/// Returns `Some(command)` when matched (`command` may be empty if the user only called Orion's name).
+pub fn parse_wake_phrase(raw: &str) -> Option<String> {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if let Some(caps) = RE_WAKE_PHRASE.captures(clean) {
+        return Some(caps.get(1).map(|m| m.as_str().trim()).unwrap_or("").to_string());
+    }
+    if let Some(caps) = RE_DIRECT_ORION.captures(clean) {
+        return Some(caps.get(1).map(|m| m.as_str().trim()).unwrap_or("").to_string());
+    }
+    None
+}
+
+/// Filters common Whisper silence hallucinations so ambient room noise never triggers Orion.
+pub fn is_whisper_hallucination(raw: &str) -> bool {
+    let clean = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | '-' | '…' | '"'))
+        .trim()
+        .to_ascii_lowercase();
+    if clean.chars().count() < 2 {
+        return true;
+    }
+    matches!(
+        clean.as_str(),
+        "terima kasih"
+            | "terimakasih"
+            | "thank you"
+            | "thanks"
+            | "thanks for watching"
+            | "thank you for watching"
+            | "subtitles by"
+            | "mbc"
+            | "you"
+            | "bye"
+            | "amara.org"
+    )
+}
 
 enum AudioCmd {
     Stop(mpsc::Sender<Result<RecordedAudio, String>>),
@@ -450,9 +511,361 @@ pub async fn transcribe_audio(
     }
 }
 
+/// Captures ONE complete spoken utterance using real-time RMS VAD + auto-endpointing (1.05s silence)
+/// directly via native `cpal` (100% independent of broken WebView2 SpeechRecognition).
+/// Immediately drops `cpal::Stream` whenever `cancel` becomes true (Hard-Mute guarantee).
+fn capture_one_utterance_blocking(
+    cancel: Arc<AtomicBool>,
+    on_speech_start: impl Fn() + Send + 'static,
+) -> Result<Option<RecordedAudio>, String> {
+    let host = cpal::default_host();
+    let Some(device) = host.default_input_device() else {
+        return Err("Tidak ada mikrofon terdeteksi.".to_string());
+    };
+    let default_cfg = device
+        .default_input_config()
+        .map_err(|e| format!("Gagal membaca konfigurasi mic: {e}"))?;
+
+    let sample_rate = default_cfg.sample_rate().0;
+    let channels = default_cfg.channels() as usize;
+    let incoming: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::with_capacity(sample_rate as usize)));
+
+    let b_f32 = incoming.clone();
+    let b_i16 = incoming.clone();
+    let b_u16 = incoming.clone();
+    let b_i32 = incoming.clone();
+    let err_fn = |err| eprintln!("[Orion Continuous Audio] Stream error: {err}");
+
+    let stream = match default_cfg.sample_format() {
+        cpal::SampleFormat::F32 => device.build_input_stream(
+            &default_cfg.into(),
+            move |data: &[f32], _| {
+                if let Ok(mut buf) = b_f32.lock() {
+                    for frame in data.chunks(channels.max(1)) {
+                        let mono = frame.iter().copied().sum::<f32>() / frame.len().max(1) as f32;
+                        buf.push(mono);
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::I16 => device.build_input_stream(
+            &default_cfg.into(),
+            move |data: &[i16], _| {
+                if let Ok(mut buf) = b_i16.lock() {
+                    for frame in data.chunks(channels.max(1)) {
+                        let mono = frame
+                            .iter()
+                            .map(|&s| s as f32 / i16::MAX as f32)
+                            .sum::<f32>()
+                            / frame.len().max(1) as f32;
+                        buf.push(mono);
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::U16 => device.build_input_stream(
+            &default_cfg.into(),
+            move |data: &[u16], _| {
+                if let Ok(mut buf) = b_u16.lock() {
+                    for frame in data.chunks(channels.max(1)) {
+                        let mono = frame
+                            .iter()
+                            .map(|&s| (s as f32 / u16::MAX as f32) * 2.0 - 1.0)
+                            .sum::<f32>()
+                            / frame.len().max(1) as f32;
+                        buf.push(mono);
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        cpal::SampleFormat::I32 => device.build_input_stream(
+            &default_cfg.into(),
+            move |data: &[i32], _| {
+                if let Ok(mut buf) = b_i32.lock() {
+                    for frame in data.chunks(channels.max(1)) {
+                        let mono = frame
+                            .iter()
+                            .map(|&s| s as f32 / i32::MAX as f32)
+                            .sum::<f32>()
+                            / frame.len().max(1) as f32;
+                        buf.push(mono);
+                    }
+                }
+            },
+            err_fn,
+            None,
+        ),
+        other => return Err(format!("Format audio belum didukung: {other:?}")),
+    }
+    .map_err(|e| format!("Gagal membuka stream mic kontinu: {e}"))?;
+
+    stream
+        .play()
+        .map_err(|e| format!("Gagal memulai stream mic kontinu: {e}"))?;
+
+    let pre_roll_cap = (sample_rate as usize) / 3; // ~330ms pre-roll so first syllable is never clipped
+    let max_samples = (sample_rate as f32 * CONTINUOUS_MAX_UTTERANCE_SECS) as usize;
+    let mut pre_roll: Vec<f32> = Vec::with_capacity(pre_roll_cap);
+    let mut utterance: Vec<f32> = Vec::new();
+    let mut speaking = false;
+    let mut silence_since: Option<Instant> = None;
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            drop(stream);
+            return Ok(None);
+        }
+
+        thread::sleep(Duration::from_millis(80));
+
+        let chunk = incoming
+            .lock()
+            .map(|mut v| std::mem::take(&mut *v))
+            .unwrap_or_default();
+        if chunk.is_empty() {
+            continue;
+        }
+
+        let rms = compute_rms(&chunk);
+        if !speaking {
+            if rms >= CONTINUOUS_SPEECH_START_RMS {
+                speaking = true;
+                silence_since = None;
+                utterance.extend_from_slice(&pre_roll);
+                utterance.extend_from_slice(&chunk);
+                pre_roll.clear();
+                on_speech_start();
+            } else {
+                pre_roll.extend_from_slice(&chunk);
+                if pre_roll.len() > pre_roll_cap {
+                    let excess = pre_roll.len() - pre_roll_cap;
+                    pre_roll.drain(..excess);
+                }
+            }
+        } else {
+            utterance.extend_from_slice(&chunk);
+            if rms < CONTINUOUS_SILENCE_STOP_RMS {
+                let start = silence_since.get_or_insert_with(Instant::now);
+                if start.elapsed() >= Duration::from_millis(CONTINUOUS_SILENCE_ENDPOINT_MS) {
+                    break;
+                }
+            } else {
+                silence_since = None;
+            }
+            if utterance.len() >= max_samples {
+                break;
+            }
+        }
+    }
+
+    // Hard-drop stream before encoding/network STT.
+    drop(stream);
+
+    if utterance.is_empty() {
+        return Ok(None);
+    }
+    let wav = encode_wav_in_memory(&utterance, sample_rate)?;
+    if !wav.has_speech {
+        return Ok(None);
+    }
+    Ok(Some(wav))
+}
+
+/// Spawns the native Rust `cpal` Continuous Voice Engine for `Full Mic On` & `Hey Orion` modes.
+/// Automatically starts/stops the hardware mic stream based on Settings, Snooze, and PTT state.
+pub fn spawn_continuous_voice_loop(app: AppHandle, state: AppState) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+
+            let (enabled, mode, snoozed, busy, langs, providers, active_id) = {
+                let guard = state.inner.read().await;
+                (
+                    guard.preferences.voice_listening_enabled,
+                    guard.preferences.voice_mode,
+                    guard.is_snoozed(),
+                    guard.active_activity.is_some(),
+                    guard.preferences.voice_languages.clone(),
+                    guard.providers.clone(),
+                    guard.preferences.active_provider_id.clone(),
+                )
+            };
+
+            if !enabled
+                || snoozed
+                || busy
+                || state.audio.is_recording()
+                || !matches!(mode, VoiceMode::WakeWord | VoiceMode::FullMic)
+            {
+                continue;
+            }
+
+            // Find an STT-capable provider with a saved API key (prefer active, then groq/openai/gemini).
+            let stt_candidate = providers
+                .iter()
+                .find(|p| {
+                    p.id == active_id
+                        && matches!(p.kind, ProviderKind::Gemini | ProviderKind::OpenAiCompat)
+                        && crate::storage::keychain::has_api_key(&p.id)
+                })
+                .or_else(|| {
+                    ["groq", "openai", "gemini"].iter().find_map(|id| {
+                        providers
+                            .iter()
+                            .find(|p| p.id == *id && crate::storage::keychain::has_api_key(&p.id))
+                    })
+                })
+                .cloned();
+
+            let Some(stt_cfg) = stt_candidate else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            };
+            let Ok(Some(api_key)) = crate::storage::keychain::load_api_key(&stt_cfg.id) else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            };
+
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_watcher = cancel.clone();
+            let state_watcher = state.clone();
+            let watcher_handle = tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                    if cancel_watcher.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let stop_now = {
+                        let guard = state_watcher.inner.read().await;
+                        !guard.preferences.voice_listening_enabled
+                            || guard.is_snoozed()
+                            || state_watcher.audio.is_recording()
+                            || !matches!(
+                                guard.preferences.voice_mode,
+                                VoiceMode::WakeWord | VoiceMode::FullMic
+                            )
+                    };
+                    if stop_now {
+                        cancel_watcher.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            });
+
+            let app_speech = app.clone();
+            let state_speech = state.clone();
+            let cancel_cap = cancel.clone();
+            let captured = tokio::task::spawn_blocking(move || {
+                capture_one_utterance_blocking(cancel_cap, move || {
+                    let app_c = app_speech.clone();
+                    let st_c = state_speech.clone();
+                    tauri::async_runtime::spawn(async move {
+                        st_c.set_activity(&app_c, Some(OrionStatus::Listening), None)
+                            .await;
+                    });
+                })
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+
+            cancel.store(true, Ordering::Relaxed);
+            watcher_handle.abort();
+
+            let wav = match captured {
+                Ok(Some(w)) => w,
+                Ok(None) => {
+                    // Clear Listening indicator if it was set.
+                    let is_listening = {
+                        state.inner.read().await.active_activity == Some(OrionStatus::Listening)
+                    };
+                    if is_listening {
+                        state.set_activity(&app, None, None).await;
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    eprintln!("[Orion Continuous Voice] {err}");
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
+
+            // Transcribe via Groq Whisper / Gemini STT.
+            let text_res = transcribe_audio(&stt_cfg, &api_key, wav, &langs).await;
+            let is_listening = {
+                state.inner.read().await.active_activity == Some(OrionStatus::Listening)
+            };
+            if is_listening {
+                state.set_activity(&app, None, None).await;
+            }
+
+            let Ok(transcript) = text_res else {
+                continue;
+            };
+            if is_whisper_hallucination(&transcript) {
+                continue;
+            }
+
+            match mode {
+                VoiceMode::FullMic => {
+                    // Strip optional wake phrase if user happened to say "Orion, ..." anyway.
+                    let final_cmd = match parse_wake_phrase(&transcript) {
+                        Some(cmd) if !cmd.is_empty() => cmd,
+                        _ => transcript,
+                    };
+                    crate::show_pill_internal(&app);
+                    let _ = app.emit(EVENT_VOICE_TRANSCRIPT, final_cmd);
+                    // Brief cooldown while Pill dispatches & starts Thinking so we don't double-capture.
+                    tokio::time::sleep(Duration::from_millis(900)).await;
+                }
+                VoiceMode::WakeWord => {
+                    if let Some(cmd) = parse_wake_phrase(&transcript) {
+                        crate::show_pill_internal(&app);
+                        if cmd.chars().count() >= 2 {
+                            let _ = app.emit(EVENT_VOICE_TRANSCRIPT, cmd);
+                        } else {
+                            let _ = app.emit(EVENT_PILL_PREFILL, String::new());
+                        }
+                        tokio::time::sleep(Duration::from_millis(900)).await;
+                    }
+                }
+                VoiceMode::PushToTalk => {}
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_indonesian_phonetic_wake_variants() {
+        assert_eq!(
+            parse_wake_phrase("Hai Rion, buka Microsoft Edge").as_deref(),
+            Some("buka Microsoft Edge")
+        );
+        assert_eq!(
+            parse_wake_phrase("Hey Orion cari berita CNN").as_deref(),
+            Some("cari berita CNN")
+        );
+        assert_eq!(parse_wake_phrase("Halo Orin").as_deref(), Some(""));
+        assert!(parse_wake_phrase("cuaca hari ini cerah").is_none());
+    }
+
+    #[test]
+    fn filters_whisper_silence_hallucinations() {
+        assert!(is_whisper_hallucination("Terima kasih."));
+        assert!(is_whisper_hallucination("Thank you."));
+        assert!(is_whisper_hallucination("..."));
+        assert!(!is_whisper_hallucination("buka chrome sekarang"));
+    }
 
     #[test]
     fn encodes_in_memory_wav_and_detects_speech_energy() {

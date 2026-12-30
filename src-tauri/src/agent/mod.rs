@@ -650,8 +650,157 @@ enum WindowOp {
     Close,
 }
 
-/// Returns approximate logical screen coordinates of the foreground window's address/search bar
-/// so Orion's visual cursor glides right onto the browser's search bar before typing!
+/// Finds the physical bounding rectangle `(left, top, right, bottom)` of a visible window
+/// matching `title_filter` (including `CabinetWClass` for File Explorer) or the foreground window.
+#[cfg(target_os = "windows")]
+pub fn find_window_rect_os(title_filter: Option<&str>) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, IsWindowVisible,
+    };
+
+    struct RectSearch {
+        needle: String,
+        wants_explorer: bool,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn proc_fn(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if IsWindowVisible(hwnd) != 0 {
+            let ctx = &mut *(lparam as *mut RectSearch);
+            let mut cls_buf = [0u16; 128];
+            let cls_len = GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+            let class_name = if cls_len > 0 {
+                String::from_utf16_lossy(&cls_buf[..cls_len as usize])
+            } else {
+                String::new()
+            };
+
+            let len = GetWindowTextLengthW(hwnd);
+            let title = if len > 0 {
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                if copied > 0 {
+                    String::from_utf16_lossy(&buf[..copied as usize])
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+
+            if title.starts_with("Orion") {
+                return 1;
+            }
+            if ctx.wants_explorer
+                && (class_name == "CabinetWClass" || class_name == "ExploreWClass")
+            {
+                ctx.found = Some(hwnd);
+                return 0;
+            }
+            if !title.is_empty() && title.to_ascii_lowercase().contains(&ctx.needle) {
+                ctx.found = Some(hwnd);
+                return 0;
+            }
+        }
+        1
+    }
+
+    let hwnd = if let Some(needle) = title_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = needle.to_ascii_lowercase();
+        let mut ctx = RectSearch {
+            wants_explorer: lower == "explorer" || lower == "file explorer",
+            needle: lower,
+            found: None,
+        };
+        unsafe {
+            EnumWindows(Some(proc_fn), (&mut ctx as *mut RectSearch) as LPARAM);
+        }
+        ctx.found?
+    } else {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_null() {
+            return None;
+        }
+        fg
+    };
+
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        Some((rect.left, rect.top, rect.right, rect.bottom))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn find_window_rect_os(_title_filter: Option<&str>) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+/// Computes exact logical screen coordinates for Orion's visual cursor so it smoothly glides
+/// straight onto the real Minimize `—`, Maximize `□`, Close `×`, browser address bar, or Taskbar!
+pub fn resolve_action_visual_target(
+    action: &AgentAction,
+    screen_w: f64,
+    screen_h: f64,
+    scale_factor: f64,
+) -> (f64, f64) {
+    let scale = if scale_factor > 0.25 { scale_factor } else { 1.0 };
+    match action {
+        AgentAction::MouseMove { x, y } => (*x as f64 / scale, *y as f64 / scale),
+        AgentAction::MouseClick {
+            x: Some(x),
+            y: Some(y),
+            ..
+        } => (*x as f64 / scale, *y as f64 / scale),
+        AgentAction::MinimizeWindow { title } => {
+            if let Some((_l, t, r, _b)) = find_window_rect_os(title.as_deref()) {
+                ((r as f64 / scale) - 116.0, (t as f64 / scale) + 18.0)
+            } else {
+                (screen_w - 130.0, 22.0)
+            }
+        }
+        AgentAction::MaximizeWindow { title } => {
+            if let Some((_l, t, r, _b)) = find_window_rect_os(title.as_deref()) {
+                ((r as f64 / scale) - 70.0, (t as f64 / scale) + 18.0)
+            } else {
+                (screen_w - 84.0, 22.0)
+            }
+        }
+        AgentAction::CloseWindow { title } => {
+            if let Some((_l, t, r, _b)) = find_window_rect_os(Some(title.as_str())) {
+                ((r as f64 / scale) - 24.0, (t as f64 / scale) + 18.0)
+            } else {
+                (screen_w - 30.0, 22.0)
+            }
+        }
+        AgentAction::FocusWindow { title } => {
+            if let Some((l, t, r, _b)) = find_window_rect_os(Some(title.as_str())) {
+                (((l + r) as f64 / 2.0) / scale, (t as f64 / scale) + 20.0)
+            } else {
+                (screen_w * 0.5, 40.0)
+            }
+        }
+        AgentAction::OpenApp { .. } => (screen_w * 0.5, (screen_h - 28.0).max(40.0)),
+        AgentAction::OpenUrl { browser, .. } | AgentAction::BrowserSearch { browser, .. } => {
+            if let Some((l, t, r, _b)) = find_window_rect_os(browser.as_deref()) {
+                let w = (r - l).max(200) as f64;
+                ((l as f64 + w * 0.36) / scale, (t as f64 / scale) + 54.0)
+            } else if let Some((bx, by)) = foreground_address_bar_coords() {
+                (bx / scale, by / scale)
+            } else {
+                (screen_w * 0.38, 58.0)
+            }
+        }
+        _ => (screen_w * 0.62, screen_h * 0.34),
+    }
+}
+
+/// Returns approximate physical screen coordinates of the foreground window's address/search bar
+/// so Orion's physical mouse cursor glides right onto the browser's search bar before typing!
 #[cfg(target_os = "windows")]
 pub fn foreground_address_bar_coords() -> Option<(f64, f64)> {
     use windows_sys::Win32::Foundation::RECT;

@@ -13,6 +13,7 @@ import {
   onPillPrefill,
   onPreferencesUpdated,
   onStatusChanged,
+  onVoiceTranscript,
   orionIpc,
   type AgentActionResultEvent,
   type AppStateSnapshot,
@@ -23,7 +24,6 @@ import {
 import { applyTheme } from "../../lib/theme";
 import { MarkdownView } from "./MarkdownView";
 import { speakText, stopSpeaking } from "./tts";
-import { startContinuousVoiceListener } from "./wakeword";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_DOM_MESSAGES = 16;
@@ -75,9 +75,7 @@ export function PillApp() {
   const [speaking, setSpeaking] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
   const [agentActions, setAgentActions] = useState<AgentActionResultEvent[]>([]);
-  const [wakeWordActive, setWakeWordActive] = useState(false);
   const [voiceMode, setVoiceMode] = useState<"push_to_talk" | "wake_word" | "full_mic">("push_to_talk");
-  const [primaryVoiceLang, setPrimaryVoiceLang] = useState("id-ID");
 
   const activeReqRef = useRef<string | null>(null);
   const streamingBufferRef = useRef("");
@@ -102,10 +100,6 @@ export function PillApp() {
       .then((p) => {
         autoSpeakRef.current = p.auto_speak_tts;
         setVoiceMode(p.voice_mode);
-        const first = p.voice_languages[0] ?? "id";
-        setPrimaryVoiceLang(
-          first === "en" ? "en-US" : first === "zh" ? "zh-CN" : first === "tl" ? "tl-PH" : "id-ID",
-        );
       })
       .catch(() => {});
 
@@ -184,10 +178,6 @@ export function PillApp() {
       applyTheme(prefs.theme);
       autoSpeakRef.current = prefs.auto_speak_tts;
       setVoiceMode(prefs.voice_mode);
-      const first = prefs.voice_languages[0] ?? "id";
-      setPrimaryVoiceLang(
-        first === "en" ? "en-US" : first === "zh" ? "zh-CN" : first === "tl" ? "tl-PH" : "id-ID",
-      );
       setAppState((prev) =>
         prev
           ? {
@@ -447,59 +437,30 @@ export function PillApp() {
     }
   }
 
-  // Continuous Voice listener ("Hey Orion" wake-word OR 100% Full Mic On conversation mode).
-  // Automatically suspends during Snooze, PTT recording, streaming, or TTS playback (no echo loop).
+  // Native Rust `cpal` Continuous Voice Engine listener: receives auto-endpointed
+  // transcripts from `Full Mic On` or `Hey Orion` and dispatches them immediately!
   const dispatchRef = useRef(dispatchPromptText);
   dispatchRef.current = dispatchPromptText;
-  const voiceClickRef = useRef(handleVoiceClick);
-  voiceClickRef.current = handleVoiceClick;
 
   useEffect(() => {
-    const isContinuousMode = voiceMode === "wake_word" || voiceMode === "full_mic";
-    const shouldListen =
-      Boolean(appState?.voice_listening_enabled) &&
-      isContinuousMode &&
-      !recording &&
-      !transcribing &&
-      !streaming &&
-      !speaking &&
-      appState?.status !== "snooze";
-
-    if (!shouldListen) {
-      setWakeWordActive(false);
-      return;
-    }
-
-    const ctrl = startContinuousVoiceListener({
-      mode: voiceMode,
-      lang: primaryVoiceLang,
-      onCommand: (cmd) => {
-        void orionIpc.showPillWindow();
-        void dispatchRef.current(cmd);
-      },
-      onWakeOnly: () => {
-        void orionIpc.showPillWindow();
-        window.setTimeout(() => {
-          inputRef.current?.focus();
-          void voiceClickRef.current();
-        }, 120);
-      },
+    let unlistenVoice: (() => void) | undefined;
+    void onVoiceTranscript((transcript) => {
+      const clean = transcript.trim();
+      if (clean) {
+        void dispatchRef.current(clean);
+      }
+    }).then((fn) => {
+      unlistenVoice = fn;
     });
-    setWakeWordActive(Boolean(ctrl));
     return () => {
-      ctrl?.stop();
-      setWakeWordActive(false);
+      unlistenVoice?.();
     };
-  }, [
-    appState?.voice_listening_enabled,
-    appState?.status,
-    voiceMode,
-    primaryVoiceLang,
-    recording,
-    transcribing,
-    streaming,
-    speaking,
-  ]);
+  }, []);
+
+  const continuousVoiceActive =
+    Boolean(appState?.voice_listening_enabled) &&
+    (voiceMode === "full_mic" || voiceMode === "wake_word") &&
+    appState?.status !== "snooze";
 
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
 
@@ -972,7 +933,7 @@ export function PillApp() {
               >
                 {appState?.active_provider_id ?? "orion"}
               </span>
-              {wakeWordActive && (
+              {continuousVoiceActive && (
                 <span
                   className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
                   style={{
