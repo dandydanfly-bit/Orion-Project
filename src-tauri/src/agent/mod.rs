@@ -78,6 +78,10 @@ pub enum AgentAction {
         #[serde(default)]
         new_tab: bool,
     },
+    ClickYoutubeHomeVideo {
+        #[serde(default)]
+        index: u8,
+    },
     OpenApp {
         app: String,
         #[serde(default)]
@@ -151,6 +155,9 @@ impl AgentAction {
                     Some(b) if !b.trim().is_empty() => format!("Cari \"{short}\" di {b}"),
                     _ => format!("Cari \"{short}\" di browser"),
                 }
+            }
+            Self::ClickYoutubeHomeVideo { index } => {
+                format!("Buka video #{} di beranda YouTube", (*index).max(1))
             }
             Self::OpenApp { app, .. } => format!("Buka aplikasi {app}"),
             Self::MouseMove { x, y } => format!("Geser kursor ke ({x}, {y})"),
@@ -425,8 +432,31 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
         }
     }
 
+    // 2.5 In-page YouTube home video click (e.g. "buka video yang ada di beranda youtube")
+    // NEVER re-open https://youtube.com in a new tab when the user wants to click a video on the feed!
+    let wants_yt_video = (lower.contains("video") || lower.contains("putar") || lower.contains("tonton"))
+        && (lower.contains("beranda") || lower.contains("youtube") || lower.contains("pertama") || lower.contains("kedua"));
+    let is_in_page_ui_click = lower.contains("tombol")
+        || lower.contains("pojok")
+        || lower.contains("menu ")
+        || lower.contains("klik ");
+
+    if wants_yt_video && !handled_search {
+        let idx = if lower.contains("kedua") || lower.contains("nomor 2") || lower.contains("no 2") {
+            2
+        } else if lower.contains("ketiga") || lower.contains("nomor 3") || lower.contains("no 3") {
+            3
+        } else {
+            1
+        };
+        actions.push(AgentAction::ClickYoutubeHomeVideo { index: idx });
+        return actions;
+    }
+
     // 3. Open URLs and/or multiple installed desktop apps (e.g. "buka whatsapp dan claude")
+    // Skip fast-path if the user is asking for an in-page UI click (let Vision LLM handle it).
     let wants_open = !handled_search
+        && !is_in_page_ui_click
         && (lower.contains("buka")
             || lower.contains("bukain")
             || lower.contains("open")
@@ -575,6 +605,7 @@ pub fn execute_action(action: &AgentAction) -> Result<String, String> {
             browser,
             new_tab,
         } => browser_search_interactive_os(query, browser.as_deref(), *new_tab),
+        AgentAction::ClickYoutubeHomeVideo { index } => click_youtube_home_video_os(*index),
         AgentAction::OpenApp { app, args } => open_app_os(app, args.as_deref().unwrap_or(&[])),
         AgentAction::MinimizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Minimize),
         AgentAction::MaximizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Maximize),
@@ -784,6 +815,23 @@ pub fn resolve_action_visual_target(
                 (screen_w * 0.5, 40.0)
             }
         }
+        AgentAction::ClickYoutubeHomeVideo { index } => {
+            if let Some((l, t, r, b)) = find_window_rect_os(Some("youtube"))
+                .or_else(|| find_window_rect_os(Some("edge")))
+                .or_else(|| find_window_rect_os(Some("chrome")))
+            {
+                let w = (r - l).max(600) as f64;
+                let h = (b - t).max(400) as f64;
+                let col_ratio = match (*index).max(1) {
+                    2 => 0.56,
+                    3 => 0.80,
+                    _ => 0.30,
+                };
+                ((l as f64 + w * col_ratio) / scale, (t as f64 + h * 0.38) / scale)
+            } else {
+                (screen_w * 0.30, screen_h * 0.38)
+            }
+        }
         AgentAction::OpenApp { .. } => (screen_w * 0.5, (screen_h - 28.0).max(40.0)),
         AgentAction::OpenUrl { browser, .. } | AgentAction::BrowserSearch { browser, .. } => {
             if let Some((l, t, r, _b)) = find_window_rect_os(browser.as_deref()) {
@@ -825,6 +873,38 @@ pub fn foreground_address_bar_coords() -> Option<(f64, f64)> {
 #[cfg(not(target_os = "windows"))]
 pub fn foreground_address_bar_coords() -> Option<(f64, f64)> {
     None
+}
+
+/// Focuses the open YouTube browser window and clicks the requested video card (#1, #2, #3)
+/// directly on the YouTube homepage instead of opening a duplicate YouTube tab.
+fn click_youtube_home_video_os(index: u8) -> Result<String, String> {
+    let focused = control_window_os(Some("youtube"), WindowOp::Focus)
+        .or_else(|_| control_window_os(Some("edge"), WindowOp::Focus))
+        .or_else(|_| control_window_os(Some("chrome"), WindowOp::Focus));
+    if focused.is_err() {
+        return Err("Jendela YouTube tidak ditemukan sedang terbuka.".to_string());
+    }
+    std::thread::sleep(Duration::from_millis(260));
+
+    let (l, t, r, b) = find_window_rect_os(Some("youtube"))
+        .or_else(|| find_window_rect_os(Some("edge")))
+        .or_else(|| find_window_rect_os(Some("chrome")))
+        .ok_or_else(|| "Gagal membaca posisi jendela YouTube.".to_string())?;
+    let w = (r - l).max(600) as f64;
+    let h = (b - t).max(400) as f64;
+    let col_ratio = match index.max(1) {
+        2 => 0.56,
+        3 => 0.80,
+        _ => 0.30,
+    };
+    let click_x = (l as f64 + w * col_ratio) as i32;
+    let click_y = (t as f64 + h * 0.38) as i32;
+
+    mouse_click_os(Some(click_x), Some(click_y), "left", false)?;
+    Ok(format!(
+        "Mengklik video #{} di beranda YouTube ({click_x}, {click_y}).",
+        index.max(1)
+    ))
 }
 
 /// Interactive browser search: opens/focuses Edge/Chrome, opens a new tab when `new_tab` is true,
@@ -1690,5 +1770,9 @@ mod tests {
                 },
             ]
         );
+
+        // In-page YouTube video request must click the homepage video, NEVER re-open youtube.com!
+        let a7 = infer_direct_actions("buka video yang ada di beranda youtube");
+        assert_eq!(a7, vec![AgentAction::ClickYoutubeHomeVideo { index: 1 }]);
     }
 }

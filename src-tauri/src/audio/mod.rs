@@ -21,9 +21,11 @@ use tauri::{AppHandle, Emitter};
 use crate::state::{AppState, OrionStatus, ProviderConfig, ProviderKind, VoiceMode, EVENT_PILL_PREFILL, EVENT_VOICE_TRANSCRIPT};
 
 const MAX_RECORD_SECONDS: usize = 90;
-const VAD_RMS_THRESHOLD: f32 = 0.008;
-const CONTINUOUS_SPEECH_START_RMS: f32 = 0.016;
-const CONTINUOUS_SILENCE_STOP_RMS: f32 = 0.011;
+const VAD_RMS_THRESHOLD: f32 = 0.012;
+const CONTINUOUS_SPEECH_START_RMS: f32 = 0.028;
+const CONTINUOUS_SILENCE_STOP_RMS: f32 = 0.016;
+const CONTINUOUS_MIN_SPEECH_FRAMES: u32 = 2; // >= 160ms continuous energy to ignore clicks/bumps
+const CONTINUOUS_MIN_UTTERANCE_SECS: f32 = 0.45;
 const CONTINUOUS_SILENCE_ENDPOINT_MS: u64 = 1050;
 const CONTINUOUS_MAX_UTTERANCE_SECS: f32 = 12.0;
 
@@ -54,29 +56,43 @@ pub fn parse_wake_phrase(raw: &str) -> Option<String> {
     None
 }
 
-/// Filters common Whisper silence hallucinations so ambient room noise never triggers Orion.
+/// Filters common Whisper silence hallucinations & non-target script noise (e.g. Japanese kana
+/// `"どうぞ"` or `"Totto."`) so ambient room noise never triggers Orion.
 pub fn is_whisper_hallucination(raw: &str) -> bool {
+    // Reject Japanese Hiragana/Katakana or Korean Hangul hallucinations from ambient noise.
+    if raw.chars().any(|c| {
+        ('\u{3040}'..='\u{30FF}').contains(&c) || ('\u{AC00}'..='\u{D7AF}').contains(&c)
+    }) {
+        return true;
+    }
+
     let clean = raw
         .trim()
-        .trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | '-' | '…' | '"'))
+        .trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | '-' | '…' | '"' | '\''))
         .trim()
         .to_ascii_lowercase();
-    if clean.chars().count() < 2 {
+    if clean.chars().count() < 3 {
         return true;
     }
     matches!(
         clean.as_str(),
         "terima kasih"
             | "terimakasih"
+            | "terima kasih banyak"
             | "thank you"
             | "thanks"
             | "thanks for watching"
             | "thank you for watching"
             | "subtitles by"
+            | "totto"
+            | "toto"
             | "mbc"
             | "you"
             | "bye"
             | "amara.org"
+            | "subscribe"
+            | "selamat menonton"
+            | "sampai jumpa"
     )
 }
 
@@ -476,8 +492,14 @@ pub async fn transcribe_audio(
                 .file_name("orion_voice.wav")
                 .mime_str("audio/wav")
                 .map_err(|e| e.to_string())?;
+            let primary_lang = voice_languages
+                .first()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| matches!(s.as_str(), "id" | "en" | "zh" | "tl"))
+                .unwrap_or_else(|| "id".to_string());
             let form = Form::new()
                 .text("model", model.to_string())
+                .text("language", primary_lang)
                 .text("prompt", hint)
                 .part("file", part);
 
@@ -614,6 +636,7 @@ fn capture_one_utterance_blocking(
     let mut pre_roll: Vec<f32> = Vec::with_capacity(pre_roll_cap);
     let mut utterance: Vec<f32> = Vec::new();
     let mut speaking = false;
+    let mut speech_streak: u32 = 0;
     let mut silence_since: Option<Instant> = None;
 
     loop {
@@ -634,19 +657,23 @@ fn capture_one_utterance_blocking(
 
         let rms = compute_rms(&chunk);
         if !speaking {
+            pre_roll.extend_from_slice(&chunk);
+            if pre_roll.len() > pre_roll_cap {
+                let excess = pre_roll.len() - pre_roll_cap;
+                pre_roll.drain(..excess);
+            }
             if rms >= CONTINUOUS_SPEECH_START_RMS {
-                speaking = true;
-                silence_since = None;
-                utterance.extend_from_slice(&pre_roll);
-                utterance.extend_from_slice(&chunk);
-                pre_roll.clear();
-                on_speech_start();
-            } else {
-                pre_roll.extend_from_slice(&chunk);
-                if pre_roll.len() > pre_roll_cap {
-                    let excess = pre_roll.len() - pre_roll_cap;
-                    pre_roll.drain(..excess);
+                speech_streak += 1;
+                if speech_streak >= CONTINUOUS_MIN_SPEECH_FRAMES {
+                    speaking = true;
+                    speech_streak = 0;
+                    silence_since = None;
+                    utterance.extend_from_slice(&pre_roll);
+                    pre_roll.clear();
+                    on_speech_start();
                 }
+            } else {
+                speech_streak = 0;
             }
         } else {
             utterance.extend_from_slice(&chunk);
@@ -671,7 +698,7 @@ fn capture_one_utterance_blocking(
         return Ok(None);
     }
     let wav = encode_wav_in_memory(&utterance, sample_rate)?;
-    if !wav.has_speech {
+    if !wav.has_speech || wav.duration_secs < CONTINUOUS_MIN_UTTERANCE_SECS {
         return Ok(None);
     }
     Ok(Some(wav))
@@ -863,8 +890,10 @@ mod tests {
     fn filters_whisper_silence_hallucinations() {
         assert!(is_whisper_hallucination("Terima kasih."));
         assert!(is_whisper_hallucination("Thank you."));
+        assert!(is_whisper_hallucination("どうぞ"));
+        assert!(is_whisper_hallucination("Totto."));
         assert!(is_whisper_hallucination("..."));
-        assert!(!is_whisper_hallucination("buka chrome sekarang"));
+        assert!(!is_whisper_hallucination("buka video di beranda youtube"));
     }
 
     #[test]

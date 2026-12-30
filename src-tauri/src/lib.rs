@@ -1395,7 +1395,12 @@ async fn send_chat_message(
         || lower_user.contains("screen")
         || lower_user.contains("lihat")
         || lower_user.contains("tampilan")
-        || lower_user.contains("gambar");
+        || lower_user.contains("gambar")
+        || lower_user.contains("beranda")
+        || lower_user.contains("tombol")
+        || lower_user.contains("pojok")
+        || lower_user.contains("menu")
+        || lower_user.contains("klik");
 
     // Auto-attach latest RAM screen frame when user toggles Eye ON and privacy permits.
     let mut screen_context: Option<Attachment> = None;
