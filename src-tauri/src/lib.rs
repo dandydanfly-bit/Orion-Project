@@ -919,6 +919,15 @@ fn toggle_pill_window(app: AppHandle) {
 }
 
 #[tauri::command]
+fn show_pill_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window(PILL_WINDOW) {
+        position_pill(&app);
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+#[tauri::command]
 fn hide_pill_window(app: AppHandle) {
     if let Some(win) = app.get_webview_window(PILL_WINDOW) {
         let _ = win.hide();
@@ -2016,11 +2025,7 @@ pub fn run() {
 
             if let Err(err) = register_shortcut_safe(app.handle(), &shortcut, None) {
                 eprintln!("[Orion] {err}");
-                let inner = app_state.inner.clone();
-                let err_msg = err.clone();
-                tauri::async_runtime::spawn(async move {
-                    inner.write().await.shortcut_error = Some(err_msg);
-                });
+                app_state.inner.blocking_write().shortcut_error = Some(err);
             }
 
             position_status_dot_with_size(app.handle(), dot_pos, false);
@@ -2151,6 +2156,7 @@ pub fn run() {
             close_onboarding_window,
             complete_onboarding,
             toggle_pill_window,
+            show_pill_window,
             hide_pill_window,
             set_pill_height,
             open_settings_window,

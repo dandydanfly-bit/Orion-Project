@@ -75,6 +75,8 @@ pub enum AgentAction {
         query: String,
         #[serde(default)]
         browser: Option<String>,
+        #[serde(default)]
+        new_tab: bool,
     },
     OpenApp {
         app: String,
@@ -143,7 +145,7 @@ impl AgentAction {
                 Some(b) if !b.trim().is_empty() => format!("Buka {url} ({b})"),
                 _ => format!("Buka {url}"),
             },
-            Self::BrowserSearch { query, browser } => {
+            Self::BrowserSearch { query, browser, .. } => {
                 let short: String = query.chars().take(34).collect();
                 match browser {
                     Some(b) if !b.trim().is_empty() => format!("Cari \"{short}\" di {b}"),
@@ -283,7 +285,7 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
         }
     }
 
-    // 2. Live Browser Search (e.g. "buka google edge, lakukan searching berita CNN terbaru hari ini")
+    // 2. Multi-task Live Browser Search & URLs (splits " dan " / " & " into separate tabs!)
     let browser_pref = if lower.contains("edge") || lower.contains("msedge") {
         Some("edge".to_string())
     } else if lower.contains("chrome") {
@@ -293,6 +295,16 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
     } else {
         None
     };
+
+    let known_sites: &[(&str, &str)] = &[
+        ("youtube", "https://youtube.com"),
+        ("google.com", "https://google.com"),
+        ("github", "https://github.com"),
+        ("gmail", "https://mail.google.com"),
+        ("chatgpt", "https://chatgpt.com"),
+        ("openrouter", "https://openrouter.ai"),
+        ("whatsapp web", "https://web.whatsapp.com"),
+    ];
 
     let search_markers = [
         "lakukan searching ",
@@ -325,24 +337,70 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
                     cleaned = cleaned.trim().to_string();
                 }
             }
-            let cleaned = cleaned
-                .trim_start_matches("tentang ")
-                .trim_start_matches("terkait ")
-                .trim_matches(|c: char| c == '"' || c == '\'' || c == '.' || c == ',' || c == '?')
-                .trim()
-                .to_string();
-            if cleaned.chars().count() >= 2 {
-                actions.push(AgentAction::BrowserSearch {
-                    query: cleaned,
-                    browser: browser_pref.clone(),
-                });
+
+            // Split multi-task search clauses on " dan " / " & " / " serta "
+            let segments: Vec<String> = cleaned
+                .replace(" serta ", " dan ")
+                .replace(" & ", " dan ")
+                .split(" dan ")
+                .map(|seg| {
+                    let mut s = seg.trim().to_string();
+                    for prefix in [
+                        "link ",
+                        "website ",
+                        "situs ",
+                        "tentang ",
+                        "terkait ",
+                        "halaman ",
+                        "buka ",
+                    ] {
+                        if s.to_ascii_lowercase().starts_with(prefix) {
+                            s = s[prefix.len()..].trim().to_string();
+                        }
+                    }
+                    s.trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ',' | '?'))
+                        .trim()
+                        .to_string()
+                })
+                .filter(|s| s.chars().count() >= 2)
+                .collect();
+
+            if !segments.is_empty() {
+                let mut opened_browser_already = false;
+                for seg in segments {
+                    let seg_lower = seg.to_ascii_lowercase();
+                    if let Some((_, url)) = known_sites.iter().find(|(kw, _)| seg_lower == *kw) {
+                        actions.push(AgentAction::OpenUrl {
+                            url: (*url).to_string(),
+                            browser: browser_pref.clone(),
+                        });
+                        opened_browser_already = true;
+                    } else if seg_lower.starts_with("https://") || seg_lower.starts_with("http://")
+                    {
+                        actions.push(AgentAction::OpenUrl {
+                            url: seg,
+                            browser: browser_pref.clone(),
+                        });
+                        opened_browser_already = true;
+                    } else {
+                        if opened_browser_already {
+                            actions.push(AgentAction::Wait { ms: 550 });
+                        }
+                        actions.push(AgentAction::BrowserSearch {
+                            query: seg,
+                            browser: browser_pref.clone(),
+                            new_tab: opened_browser_already,
+                        });
+                        opened_browser_already = true;
+                    }
+                }
                 handled_search = true;
                 break;
             }
         }
     }
 
-    // 3. Open URL / popular web destinations (with optional browser preference)
+    // 3. Open URLs and/or multiple installed desktop apps (e.g. "buka whatsapp dan claude")
     let wants_open = !handled_search
         && (lower.contains("buka")
             || lower.contains("open")
@@ -351,62 +409,69 @@ pub fn infer_direct_actions(user_msg: &str) -> Vec<AgentAction> {
             || lower.contains("ke google"));
     if wants_open {
         let browser = browser_pref;
+        let mut opened_any = false;
 
-        let mut opened_url = false;
-        let known_sites: &[(&str, &str)] = &[
-            ("youtube", "https://youtube.com"),
-            ("google.com", "https://google.com"),
-            ("github", "https://github.com"),
-            ("gmail", "https://mail.google.com"),
-            ("chatgpt", "https://chatgpt.com"),
-            ("openrouter", "https://openrouter.ai"),
-            ("whatsapp web", "https://web.whatsapp.com"),
-        ];
         for (kw, url) in known_sites {
             if lower.contains(kw) {
                 actions.push(AgentAction::OpenUrl {
                     url: (*url).to_string(),
                     browser: browser.clone(),
                 });
-                opened_url = true;
-                break;
+                opened_any = true;
             }
         }
 
-        if !opened_url {
-            if let Some(url_tok) = user_msg
-                .split_whitespace()
-                .find(|w| w.starts_with("https://") || w.starts_with("http://"))
-            {
-                let clean = url_tok.trim_end_matches(&['.', ',', '?', '!', ')'][..]);
-                actions.push(AgentAction::OpenUrl {
-                    url: clean.to_string(),
-                    browser: browser.clone(),
-                });
-                opened_url = true;
-            }
+        for url_tok in user_msg
+            .split_whitespace()
+            .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
+        {
+            let clean = url_tok.trim_end_matches(&['.', ',', '?', '!', ')'][..]);
+            actions.push(AgentAction::OpenUrl {
+                url: clean.to_string(),
+                browser: browser.clone(),
+            });
+            opened_any = true;
         }
 
-        // 3. Open desktop app if no URL was requested
-        if !opened_url {
-            let app_targets: &[(&str, &str)] = &[
-                ("file explorer", "explorer"),
-                ("explorer", "explorer"),
-                ("chrome", "chrome"),
-                ("edge", "edge"),
-                ("notepad", "notepad"),
-                ("calculator", "calc"),
-                ("kalkulator", "calc"),
-                ("terminal", "terminal"),
-                ("vscode", "code"),
-                ("vs code", "code"),
-                ("paint", "paint"),
-            ];
-            if let Some((_, app_name)) = app_targets.iter().find(|(kw, _)| lower.contains(kw)) {
+        // Support launching MULTIPLE installed desktop apps in a single command!
+        let app_targets: &[(&str, &str)] = &[
+            ("whatsapp", "whatsapp"),
+            ("claude", "claude"),
+            ("telegram", "telegram"),
+            ("discord", "discord"),
+            ("spotify", "spotify"),
+            ("notion", "notion"),
+            ("figma", "figma"),
+            ("file explorer", "explorer"),
+            ("explorer", "explorer"),
+            ("notepad", "notepad"),
+            ("calculator", "calc"),
+            ("kalkulator", "calc"),
+            ("terminal", "terminal"),
+            ("vscode", "code"),
+            ("vs code", "code"),
+            ("paint", "paint"),
+        ];
+        let mut seen_apps: Vec<&str> = Vec::new();
+        for (kw, app_name) in app_targets {
+            // Avoid launching desktop WhatsApp if user explicitly asked for "whatsapp web"
+            if *app_name == "whatsapp" && lower.contains("whatsapp web") {
+                continue;
+            }
+            if lower.contains(kw) && !seen_apps.contains(app_name) {
+                seen_apps.push(app_name);
                 actions.push(AgentAction::OpenApp {
                     app: (*app_name).to_string(),
                     args: None,
                 });
+                opened_any = true;
+            }
+        }
+
+        // If user asked to open a browser by itself without URLs/other apps
+        if !opened_any {
+            if let Some(b) = browser {
+                actions.push(AgentAction::OpenApp { app: b, args: None });
             }
         }
     }
@@ -474,9 +539,11 @@ pub fn execute_action(action: &AgentAction) -> Result<String, String> {
             let safe_url = validate_browser_url(url)?;
             open_url_os(&safe_url, browser.as_deref())
         }
-        AgentAction::BrowserSearch { query, browser } => {
-            browser_search_interactive_os(query, browser.as_deref())
-        }
+        AgentAction::BrowserSearch {
+            query,
+            browser,
+            new_tab,
+        } => browser_search_interactive_os(query, browser.as_deref(), *new_tab),
         AgentAction::OpenApp { app, args } => open_app_os(app, args.as_deref().unwrap_or(&[])),
         AgentAction::MinimizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Minimize),
         AgentAction::MaximizeWindow { title } => control_window_os(title.as_deref(), WindowOp::Maximize),
@@ -580,9 +647,13 @@ pub fn foreground_address_bar_coords() -> Option<(f64, f64)> {
     None
 }
 
-/// Interactive browser search: opens/focuses Edge/Chrome, focuses the address bar (`Ctrl+L`),
-/// types the search query live character-by-character, and presses `Enter`.
-fn browser_search_interactive_os(query: &str, browser: Option<&str>) -> Result<String, String> {
+/// Interactive browser search: opens/focuses Edge/Chrome, opens a new tab when `new_tab` is true,
+/// focuses the address bar (`Ctrl+L`), types the search query live character-by-character, and presses `Enter`.
+fn browser_search_interactive_os(
+    query: &str,
+    browser: Option<&str>,
+    new_tab: bool,
+) -> Result<String, String> {
     let clean_query = query.trim();
     if clean_query.is_empty() {
         return Err("Kata kunci pencarian kosong.".to_string());
@@ -593,14 +664,20 @@ fn browser_search_interactive_os(query: &str, browser: Option<&str>) -> Result<S
         _ => "edge",
     };
 
-    // Launch/activate the requested browser.
-    open_app_os(app_name, &[])?;
-    std::thread::sleep(Duration::from_millis(950));
+    if new_tab {
+        let _ = control_window_os(Some(app_name), WindowOp::Focus);
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = press_keys_os("Ctrl+T");
+        std::thread::sleep(Duration::from_millis(320));
+    } else {
+        open_app_os(app_name, &[])?;
+        std::thread::sleep(Duration::from_millis(950));
+    }
 
-    // Focus the address bar reliably via Ctrl+L, move physical cursor near it, type live, press Enter.
+    // Move physical cursor to the address bar, focus via Ctrl+L, type live, press Enter.
     if let Some((bx, by)) = foreground_address_bar_coords() {
         let _ = mouse_move_os(bx as i32, by as i32);
-        std::thread::sleep(Duration::from_millis(90));
+        std::thread::sleep(Duration::from_millis(80));
     }
     let _ = press_keys_os("Ctrl+L");
     std::thread::sleep(Duration::from_millis(120));
@@ -685,6 +762,68 @@ fn open_url_os(url: &str, _browser: Option<&str>) -> Result<String, String> {
 }
 
 #[cfg(target_os = "windows")]
+fn find_start_menu_shortcut(query_lower: &str) -> Option<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(
+            std::path::PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+    if let Some(progdata) = std::env::var_os("PROGRAMDATA") {
+        roots.push(
+            std::path::PathBuf::from(progdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
+    }
+
+    fn walk_lnk(dir: &Path, needle: &str, depth: usize) -> Option<std::path::PathBuf> {
+        if depth > 4 {
+            return None;
+        }
+        let entries = fs::read_dir(dir).ok()?;
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Some(hit) = walk_lnk(&p, needle, depth + 1) {
+                    return Some(hit);
+                }
+            } else if p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("lnk"))
+                .unwrap_or(false)
+            {
+                let stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if stem.contains(needle) {
+                    return Some(p);
+                }
+            }
+        }
+        None
+    }
+
+    for root in roots {
+        if root.exists() {
+            if let Some(found) = walk_lnk(&root, query_lower, 0) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
 fn open_app_os(app: &str, args: &[String]) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -693,8 +832,39 @@ fn open_app_os(app: &str, args: &[String]) -> Result<String, String> {
     if clean.is_empty() || clean.chars().any(|c| c.is_control() || matches!(c, '&' | '|' | ';' | '`')) {
         return Err("Nama aplikasi tidak valid.".to_string());
     }
+    let lower = clean.to_ascii_lowercase();
 
-    let mapped: Vec<&str> = match clean.to_ascii_lowercase().as_str() {
+    // 1. Direct well-known Windows desktop binaries & user-local installs (Claude, Chrome, Edge, etc.)
+    let local_appdata = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let mut dynamic_paths: Vec<String> = Vec::new();
+    match lower.as_str() {
+        "claude" | "claude desktop" if !local_appdata.is_empty() => {
+            dynamic_paths.push(format!(r"{local_appdata}\AnthropicClaude\claude.exe"));
+            dynamic_paths.push(format!(r"{local_appdata}\Programs\Claude\Claude.exe"));
+        }
+        "spotify" if !appdata.is_empty() => {
+            dynamic_paths.push(format!(r"{appdata}\Spotify\Spotify.exe"));
+        }
+        "telegram" if !appdata.is_empty() => {
+            dynamic_paths.push(format!(r"{appdata}\Telegram Desktop\Telegram.exe"));
+        }
+        "notion" if !local_appdata.is_empty() => {
+            dynamic_paths.push(format!(r"{local_appdata}\Programs\Notion\Notion.exe"));
+        }
+        "figma" if !local_appdata.is_empty() => {
+            dynamic_paths.push(format!(r"{local_appdata}\Figma\Figma.exe"));
+        }
+        _ => {}
+    }
+
+    for exe in &dynamic_paths {
+        if Path::new(exe).exists() && std::process::Command::new(exe).args(args).spawn().is_ok() {
+            return Ok(format!("Aplikasi '{clean}' dijalankan."));
+        }
+    }
+
+    let mapped: Vec<&str> = match lower.as_str() {
         "chrome" | "google chrome" => vec![
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
@@ -723,7 +893,49 @@ fn open_app_os(app: &str, args: &[String]) -> Result<String, String> {
         }
     }
 
-    // Fallback: Start-Process via env var (prevents command injection).
+    // 2. Start Menu shortcut (.lnk) lookup — catches Claude, WhatsApp, Notion, Discord, etc.
+    if let Some(lnk_path) = find_start_menu_shortcut(&lower) {
+        if std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .env("ORION_LNK_PATH", &lnk_path)
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:ORION_LNK_PATH"])
+            .spawn()
+            .is_ok()
+        {
+            return Ok(format!("Aplikasi '{clean}' dibuka via Start Menu."));
+        }
+    }
+
+    // 3. Windows Store / MSIX AppX lookup via Get-StartApps (launches closed WhatsApp, Claude Store, etc.)
+    let appx_probe = std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("ORION_APP_QUERY", &lower)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$q=$env:ORION_APP_QUERY; $a = Get-StartApps | Where-Object { $_.Name -and $_.Name.ToLower().Contains($q) } | Select-Object -First 1; if ($a) { Start-Process ('shell:AppsFolder\\' + $a.AppID); Write-Output $a.Name }",
+        ])
+        .output();
+    if let Ok(out) = appx_probe {
+        let matched_name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && !matched_name.is_empty() {
+            return Ok(format!("Aplikasi '{matched_name}' dibuka via Windows Apps."));
+        }
+    }
+
+    // 4. Known Windows URI protocol fallback (e.g. whatsapp:)
+    if lower == "whatsapp"
+        && std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Process 'whatsapp:'"])
+            .spawn()
+            .is_ok()
+    {
+        return Ok("Aplikasi WhatsApp dibuka via protokol Windows.".to_string());
+    }
+
+    // 5. Final fallback: Start-Process via env var (zero shell injection).
     std::process::Command::new("powershell")
         .creation_flags(CREATE_NO_WINDOW)
         .env("ORION_TARGET_APP", clean)
@@ -1255,8 +1467,43 @@ mod tests {
             a3,
             vec![AgentAction::BrowserSearch {
                 query: "berita terkait CNN terbaru hari ini".to_string(),
-                browser: Some("edge".to_string())
+                browser: Some("edge".to_string()),
+                new_tab: false,
             }]
+        );
+
+        // Multi-task split: YouTube tab + separate FTTM ITB search tab
+        let a4 = infer_direct_actions("buka edge, cari youtube dan link FTTM ITB");
+        assert_eq!(
+            a4,
+            vec![
+                AgentAction::OpenUrl {
+                    url: "https://youtube.com".to_string(),
+                    browser: Some("edge".to_string()),
+                },
+                AgentAction::Wait { ms: 550 },
+                AgentAction::BrowserSearch {
+                    query: "FTTM ITB".to_string(),
+                    browser: Some("edge".to_string()),
+                    new_tab: true,
+                },
+            ]
+        );
+
+        // Multi-app launch: WhatsApp + Claude Desktop
+        let a5 = infer_direct_actions("tolong buka whatsapp dan claude sekarang");
+        assert_eq!(
+            a5,
+            vec![
+                AgentAction::OpenApp {
+                    app: "whatsapp".to_string(),
+                    args: None,
+                },
+                AgentAction::OpenApp {
+                    app: "claude".to_string(),
+                    args: None,
+                },
+            ]
         );
     }
 }

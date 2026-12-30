@@ -62,7 +62,8 @@ function createCursorNode(agent: CursorAgent, index: number): HTMLDivElement {
 function updateNode(el: HTMLDivElement, agent: CursorAgent) {
   el.style.setProperty("--cursor-color", agent.color);
   el.style.transform = `translate3d(${Math.round(agent.x)}px, ${Math.round(agent.y)}px, 0)`;
-  el.className = `cursor-root ${agent.visible ? agent.mode : "hidden"}`;
+  const flipLeft = agent.x > Math.max(320, window.innerWidth - 280);
+  el.className = `cursor-root ${agent.visible ? agent.mode : "hidden"}${flipLeft ? " flip-left" : ""}`;
 
   const label = el.querySelector(".cursor-label");
   if (label) label.textContent = agent.label || "Orion";

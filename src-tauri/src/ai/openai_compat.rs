@@ -60,7 +60,7 @@ impl OpenAiCompatProvider {
         }
     }
 
-    fn build_payload(&self, req: &ChatRequest) -> Value {
+    fn build_payload(&self, req: &ChatRequest, text_only: bool) -> Value {
         let mut messages = Vec::new();
         if !req.system_prompt.trim().is_empty() {
             messages.push(json!({
@@ -82,7 +82,19 @@ impl OpenAiCompatProvider {
         }
 
         let has_attachments = req.screen_context.is_some() || !req.dropped_files.is_empty();
-        if has_attachments {
+        if text_only {
+            let mut text_content = req.user_message.clone();
+            for file in &req.dropped_files {
+                if let Some(block) = decode_text_attachment(file) {
+                    text_content.push_str("\n\n");
+                    text_content.push_str(&block);
+                }
+            }
+            messages.push(json!({
+                "role": "user",
+                "content": text_content
+            }));
+        } else if has_attachments {
             let mut parts = Vec::new();
             parts.push(json!({
                 "type": "text",
@@ -142,14 +154,37 @@ impl AiProvider for OpenAiCompatProvider {
         on_chunk: ChunkCallback,
     ) -> Result<String, AiError> {
         let url = format!("{}/chat/completions", self.base_url);
-        let payload = self.build_payload(&req);
+        let has_attachments = req.screen_context.is_some() || !req.dropped_files.is_empty();
+        let payload = self.build_payload(&req, false);
 
-        let res = self
+        let mut res = self
             .apply_auth(self.client.post(&url))
             .json(&payload)
             .send()
             .await
             .map_err(AiError::from_reqwest)?;
+
+        // Auto-fallback: if a text-only model (e.g. Groq openai/gpt-oss-20b) rejects array
+        // image_url content with HTTP 400, transparently retry with a plain string payload.
+        if res.status().as_u16() == 400 && has_attachments {
+            let err_body = res.text().await.unwrap_or_default();
+            let err_lower = err_body.to_ascii_lowercase();
+            if err_lower.contains("must be a string")
+                || err_lower.contains("image_url")
+                || err_lower.contains("vision")
+                || err_lower.contains("multimodal")
+            {
+                let text_payload = self.build_payload(&req, true);
+                res = self
+                    .apply_auth(self.client.post(&url))
+                    .json(&text_payload)
+                    .send()
+                    .await
+                    .map_err(AiError::from_reqwest)?;
+            } else {
+                return Err(AiError::from_status(reqwest::StatusCode::BAD_REQUEST, err_body));
+            }
+        }
 
         if !res.status().is_success() {
             let status = res.status();

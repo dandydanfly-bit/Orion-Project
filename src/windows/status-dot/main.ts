@@ -176,9 +176,14 @@ async function init() {
 
   await onPreferencesUpdated((prefs) => {
     applyTheme(prefs.theme);
-    if (kbdShortcut) {
-      kbdShortcut.textContent = formatShortcutLabel(prefs.shortcut, false);
-    }
+    void orionIpc
+      .getAppState()
+      .then((s) => {
+        if (kbdShortcut) {
+          kbdShortcut.textContent = formatShortcutLabel(s.shortcut, Boolean(s.shortcut_error));
+        }
+      })
+      .catch(() => {});
   });
 
   await onStatusChanged((event) => {

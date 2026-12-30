@@ -23,6 +23,7 @@ import {
 import { applyTheme } from "../../lib/theme";
 import { MarkdownView } from "./MarkdownView";
 import { speakText, stopSpeaking } from "./tts";
+import { startWakeWordListener } from "./wakeword";
 
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 const MAX_DOM_MESSAGES = 16;
@@ -74,6 +75,9 @@ export function PillApp() {
   const [speaking, setSpeaking] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
   const [agentActions, setAgentActions] = useState<AgentActionResultEvent[]>([]);
+  const [wakeWordActive, setWakeWordActive] = useState(false);
+  const [voiceMode, setVoiceMode] = useState<"push_to_talk" | "wake_word">("push_to_talk");
+  const [primaryVoiceLang, setPrimaryVoiceLang] = useState("id-ID");
 
   const activeReqRef = useRef<string | null>(null);
   const streamingBufferRef = useRef("");
@@ -97,6 +101,11 @@ export function PillApp() {
       .getPreferences()
       .then((p) => {
         autoSpeakRef.current = p.auto_speak_tts;
+        setVoiceMode(p.voice_mode);
+        const first = p.voice_languages[0] ?? "id";
+        setPrimaryVoiceLang(
+          first === "en" ? "en-US" : first === "zh" ? "zh-CN" : first === "tl" ? "tl-PH" : "id-ID",
+        );
       })
       .catch(() => {});
 
@@ -174,6 +183,11 @@ export function PillApp() {
     void onPreferencesUpdated((prefs) => {
       applyTheme(prefs.theme);
       autoSpeakRef.current = prefs.auto_speak_tts;
+      setVoiceMode(prefs.voice_mode);
+      const first = prefs.voice_languages[0] ?? "id";
+      setPrimaryVoiceLang(
+        first === "en" ? "en-US" : first === "zh" ? "zh-CN" : first === "tl" ? "tl-PH" : "id-ID",
+      );
       setAppState((prev) =>
         prev
           ? {
@@ -181,6 +195,7 @@ export function PillApp() {
               theme: prefs.theme,
               active_provider_id: prefs.active_provider_id,
               shortcut: prefs.shortcut,
+              voice_listening_enabled: prefs.voice_listening_enabled,
               os_agent_enabled: prefs.os_agent_enabled,
               proactive_cursor_enabled: prefs.proactive_cursor_enabled,
             }
@@ -334,13 +349,13 @@ export function PillApp() {
     void ingestFiles(e.dataTransfer.files);
   }
 
-  async function submitPrompt(e?: FormEvent) {
-    e?.preventDefault();
-    const trimmed = input.trim();
-    if ((!trimmed && attachments.length === 0) || streaming) return;
+  async function dispatchPromptText(explicitText?: string) {
+    const trimmed = (explicitText ?? input).trim();
+    const useAttachments = explicitText === undefined ? attachments : [];
+    if ((!trimmed && useAttachments.length === 0) || streaming) return;
 
     const promptText = trimmed || "Tolong jelaskan isi lampiran ini secara singkat.";
-    const sentAttachmentNames = attachments.map((a) => a.file_name ?? a.mime_type);
+    const sentAttachmentNames = useAttachments.map((a) => a.file_name ?? a.mime_type);
     const optimisticUserMsg: StoredMessage = {
       id: `user-${Date.now()}`,
       conversation_id: conversationId ?? "pending",
@@ -353,6 +368,7 @@ export function PillApp() {
 
     setHistoryOpen(false);
     setError(null);
+    setAgentActions([]);
     setCopiedLast(false);
     streamingBufferRef.current = "";
     setStreamingText("");
@@ -364,16 +380,23 @@ export function PillApp() {
         user_message: promptText,
         conversation_id: conversationId,
         attach_screen_context: attachScreen,
-        dropped_files: attachments,
+        dropped_files: useAttachments,
       });
       activeReqRef.current = dispatch.request_id;
       setConversationId(dispatch.conversation_id);
       setInput("");
-      setAttachments([]);
+      if (explicitText === undefined) {
+        setAttachments([]);
+      }
     } catch (err) {
       setError(typeof err === "string" ? err : "Gagal mengirim pesan.");
       setStreaming(false);
     }
+  }
+
+  async function submitPrompt(e?: FormEvent) {
+    e?.preventDefault();
+    await dispatchPromptText();
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -409,14 +432,67 @@ export function PillApp() {
     setTranscribing(true);
     try {
       const text = await orionIpc.stopVoiceRecordingAndTranscribe();
-      setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
-      inputRef.current?.focus();
+      const combined = input.trim() ? `${input.trim()} ${text}` : text;
+      setTranscribing(false);
+      if (combined.trim()) {
+        await dispatchPromptText(combined.trim());
+      } else {
+        inputRef.current?.focus();
+      }
+      return;
     } catch (err) {
       setError(typeof err === "string" ? err : String(err));
     } finally {
       setTranscribing(false);
     }
   }
+
+  // Always-On "Hey Orion" Wake-Word listener (automatically suspended during Snooze or PTT).
+  const dispatchRef = useRef(dispatchPromptText);
+  dispatchRef.current = dispatchPromptText;
+  const voiceClickRef = useRef(handleVoiceClick);
+  voiceClickRef.current = handleVoiceClick;
+
+  useEffect(() => {
+    const shouldListen =
+      Boolean(appState?.voice_listening_enabled) &&
+      voiceMode === "wake_word" &&
+      !recording &&
+      !transcribing &&
+      appState?.status !== "snooze";
+
+    if (!shouldListen) {
+      setWakeWordActive(false);
+      return;
+    }
+
+    const ctrl = startWakeWordListener({
+      lang: primaryVoiceLang,
+      onCommand: (cmd) => {
+        void orionIpc.showPillWindow();
+        void dispatchRef.current(cmd);
+      },
+      onWakeOnly: () => {
+        void orionIpc.showPillWindow();
+        window.setTimeout(() => {
+          inputRef.current?.focus();
+          void voiceClickRef.current();
+        }, 120);
+      },
+    });
+    setWakeWordActive(Boolean(ctrl));
+    return () => {
+      ctrl?.stop();
+      setWakeWordActive(false);
+    };
+  }, [
+    appState?.voice_listening_enabled,
+    appState?.status,
+    voiceMode,
+    primaryVoiceLang,
+    recording,
+    transcribing,
+  ]);
 
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
 
@@ -887,8 +963,20 @@ export function PillApp() {
                   borderColor: "var(--ui-border)",
                 }}
               >
-                {appState?.active_provider_id ?? "ai"}
+                {appState?.active_provider_id ?? "orion"}
               </span>
+              {wakeWordActive && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
+                  style={{
+                    background: "var(--ui-success-soft)",
+                    borderColor: "var(--ui-success-border)",
+                    color: "var(--ui-success-text)",
+                  }}
+                >
+                  Hey Orion ON
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
               {(streamingText || lastAssistant) && (

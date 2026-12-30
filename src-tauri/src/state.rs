@@ -289,8 +289,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             label: "Groq (Free/Fast)".to_string(),
             kind: ProviderKind::OpenAiCompat,
             base_url: "https://api.groq.com/openai/v1".to_string(),
-            model: "llama-3.3-70b-versatile".to_string(),
-            fast_model: Some("llama-3.1-8b-instant".to_string()),
+            model: "openai/gpt-oss-20b".to_string(),
+            fast_model: Some("openai/gpt-oss-20b".to_string()),
         },
         ProviderConfig {
             id: "openrouter".to_string(),
