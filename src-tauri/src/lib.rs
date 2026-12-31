@@ -23,7 +23,7 @@ use tauri::{
     WebviewWindowBuilder,
 };
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
 use uuid::Uuid;
 
 use crate::ai::{
@@ -368,6 +368,16 @@ async fn run_agent_action_batch(
 
         if privacy_paused && !allow_once {
             let msg = "Diblokir oleh Auto-Privacy Protect (jendela sensitif).".to_string();
+            let safe_cmd = if privacy_on {
+                redact_pii(&user_command, redact_emails).redacted_text
+            } else {
+                user_command.clone()
+            };
+            let safe_lbl = if privacy_on {
+                redact_pii(&label, redact_emails).redacted_text
+            } else {
+                label.clone()
+            };
             let _ = app.emit(
                 agent::EVENT_AGENT_ACTION,
                 agent::AgentActionResultEvent {
@@ -379,7 +389,7 @@ async fn run_agent_action_batch(
                     output: msg.clone(),
                 },
             );
-            let _ = state.db.record_action_log(&user_command, &label, false, &msg);
+            let _ = state.db.record_action_log(&safe_cmd, &safe_lbl, false, &msg);
             continue;
         }
 
@@ -529,13 +539,19 @@ async fn emergency_stop_all(
     state.emergency_stop.store(true, Ordering::Relaxed);
     state.audio.hard_mute();
     state.cancel_active_chat().await;
-    {
+    let reverted = {
         let mut guard = state.inner.write().await;
+        let mut changed = false;
         if guard.preferences.agent_mode == AgentMode::Takeover {
             guard.preferences.agent_mode = AgentMode::Assist;
+            changed = true;
         }
         guard.cursor_mode = CursorMode::Error;
         guard.cursor_hint = Some("Dihentikan (Ctrl+Alt+O)".to_string());
+        changed
+    };
+    if reverted {
+        let _ = persist_state(&app, &state).await;
     }
     let _ = app.emit(EVENT_TAKEOVER_BORDER, false);
     let prefs = state.inner.read().await.preferences.clone();
@@ -579,11 +595,20 @@ async fn toggle_os_agent(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AppStateSnapshot, String> {
-    {
+    let now_takeover = {
         let mut guard = state.inner.write().await;
-        guard.preferences.os_agent_enabled = !guard.preferences.os_agent_enabled;
-    }
+        let next = !guard.preferences.os_agent_enabled;
+        guard.preferences.os_agent_enabled = next;
+        if next && guard.preferences.agent_mode == AgentMode::Watch {
+            guard.preferences.agent_mode = AgentMode::Assist;
+        } else if !next {
+            guard.preferences.agent_mode = AgentMode::Watch;
+        }
+        guard.preferences.agent_mode == AgentMode::Takeover
+    };
+    state.emergency_stop.store(false, Ordering::Relaxed);
     persist_state(&app, &state).await?;
+    let _ = app.emit(EVENT_TAKEOVER_BORDER, now_takeover);
     let prefs = state.inner.read().await.preferences.clone();
     let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     state.emit_status(&app).await;
@@ -596,20 +621,27 @@ async fn execute_agent_action(
     state: State<'_, AppState>,
     action: agent::AgentAction,
 ) -> Result<agent::AgentActionResultEvent, String> {
-    let (enabled, privacy_paused) = {
+    let (enabled, agent_mode, privacy_on, redact_emails, privacy_paused) = {
         let guard = state.inner.read().await;
         (
             guard.preferences.os_agent_enabled,
+            guard.preferences.agent_mode,
+            guard.preferences.auto_privacy_protect,
+            guard.preferences.redact_emails,
             guard.privacy_guard_paused
                 && guard.preferences.auto_privacy_protect
+                && guard.preferences.privacy_level == PrivacyLevel::Strict
                 && !guard.is_allow_once_active(),
         )
     };
-    if !enabled {
-        return Err("OS Desktop Agent sedang nonaktif di Settings.".to_string());
+    if !enabled || agent_mode == AgentMode::Watch {
+        return Err("OS Desktop Agent sedang nonaktif atau di mode Watch.".to_string());
+    }
+    if state.emergency_stop.load(Ordering::Relaxed) {
+        return Err("Emergency Stop sedang aktif. Reset mode atau kirim perintah baru untuk melanjutkan.".to_string());
     }
     if privacy_paused {
-        return Err("Aksi diblokir karena Auto-Privacy Protect sedang aktif pada jendela sensitif.".to_string());
+        return Err("Aksi diblokir karena Auto-Privacy Protect (Strict) sedang aktif pada jendela sensitif.".to_string());
     }
     let label = action.display_label();
     if let Some((tx, ty)) = action.target_coords() {
@@ -625,23 +657,40 @@ async fn execute_agent_action(
     let res = tokio::task::spawn_blocking(move || agent::execute_action(&action))
         .await
         .map_err(|e| e.to_string())?;
-    let ev = match res {
-        Ok(out) => agent::AgentActionResultEvent {
-            request_id: "manual".to_string(),
-            step: 1,
-            total: 1,
-            label,
-            ok: true,
-            output: out,
-        },
-        Err(err) => agent::AgentActionResultEvent {
-            request_id: "manual".to_string(),
-            step: 1,
-            total: 1,
-            label,
-            ok: false,
-            output: err,
-        },
+    let (ok, output) = match res {
+        Ok(out) => (true, out),
+        Err(err) => (false, err),
+    };
+    let safe_lbl = if privacy_on {
+        redact_pii(&label, redact_emails).redacted_text
+    } else {
+        label.clone()
+    };
+    let safe_out = if privacy_on {
+        redact_pii(&output, redact_emails).redacted_text
+    } else {
+        output.clone()
+    };
+    let _ = state.db.record_action_log("Konfirmasi pengguna", &safe_lbl, ok, &safe_out);
+
+    {
+        let mut guard = state.inner.write().await;
+        guard.cursor_mode = if ok { CursorMode::Idle } else { CursorMode::Error };
+        guard.cursor_hint = Some(if ok {
+            "Aksi selesai ✓".to_string()
+        } else {
+            format!("Gagal: {label}")
+        });
+    }
+    state.emit_cursor(&app).await;
+
+    let ev = agent::AgentActionResultEvent {
+        request_id: "manual".to_string(),
+        step: 1,
+        total: 1,
+        label,
+        ok,
+        output,
     };
     let _ = app.emit(agent::EVENT_AGENT_ACTION, &ev);
     Ok(ev)
@@ -663,6 +712,16 @@ async fn update_preferences(
     state: State<'_, AppState>,
     preferences: OrionPreferences,
 ) -> Result<OrionPreferences, String> {
+    let mut preferences = preferences;
+    // Clamp and cap user-configured Smart Blur zones so malformed payloads cannot spike RAM.
+    preferences.blur_zones.truncate(16);
+    for z in &mut preferences.blur_zones {
+        z.x = z.x.clamp(0.0, 1.0);
+        z.y = z.y.clamp(0.0, 1.0);
+        z.w = z.w.clamp(0.01, 1.0);
+        z.h = z.h.clamp(0.01, 1.0);
+    }
+
     let (old_shortcut, old_auto_start) = {
         let guard = state.inner.read().await;
         (
@@ -670,6 +729,12 @@ async fn update_preferences(
             guard.preferences.auto_start,
         )
     };
+
+    if preferences.shortcut.eq_ignore_ascii_case(KILL_SWITCH_SHORTCUT)
+        || preferences.shortcut.eq_ignore_ascii_case("Ctrl+Alt+O")
+    {
+        return Err("Ctrl+Alt+O dicadangkan khusus untuk tombol STOP darurat.".to_string());
+    }
 
     if preferences.shortcut != old_shortcut {
         register_shortcut_safe(&app, &preferences.shortcut, Some(&old_shortcut))?;
@@ -687,6 +752,16 @@ async fn update_preferences(
             eprintln!("[Orion] Gagal memperbarui auto-start: {err}");
         }
     }
+
+    if !preferences.voice_listening_enabled {
+        state.audio.hard_mute();
+    } else {
+        state.emergency_stop.store(false, Ordering::Relaxed);
+    }
+
+    // Purge any cached RAM screenshot immediately whenever privacy or capture settings change
+    // so an older unblurred frame can NEVER be attached after tightening privacy.
+    *state.last_screen_frame.lock().await = None;
 
     let dot_pos = preferences.dot_position;
     state
@@ -749,11 +824,17 @@ async fn toggle_screen_awareness(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AppStateSnapshot, String> {
-    {
+    let enabled = {
         let mut guard = state.inner.write().await;
         guard.preferences.screen_awareness_enabled = !guard.preferences.screen_awareness_enabled;
+        guard.preferences.screen_awareness_enabled
+    };
+    if !enabled {
+        *state.last_screen_frame.lock().await = None;
     }
     persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
@@ -770,8 +851,12 @@ async fn toggle_voice_listening(
     };
     if !enabled {
         state.audio.hard_mute();
+    } else {
+        state.emergency_stop.store(false, Ordering::Relaxed);
     }
     persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
@@ -785,7 +870,10 @@ async fn toggle_auto_privacy(
         let mut guard = state.inner.write().await;
         guard.preferences.auto_privacy_protect = !guard.preferences.auto_privacy_protect;
     }
+    *state.last_screen_frame.lock().await = None;
     persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
@@ -1735,8 +1823,9 @@ async fn send_chat_message(
         Some(&cfg.id),
     )?;
 
-    // Lapisan 2 Auto-Privacy Protect: local PII regex redaction strictly before outbound CLOUD calls.
-    let (outbound_message, outbound_history) = if privacy_on && !cfg.is_local() {
+    // Lapisan 2 Auto-Privacy Protect: local PII regex redaction strictly before outbound CLOUD calls
+    // (covers user prompt, rolling history, AND text/code file attachments!).
+    let (outbound_message, outbound_history, outbound_files) = if privacy_on && !cfg.is_local() {
         let clean_msg = redact_pii(&payload.user_message, redact_emails).redacted_text;
         let clean_hist = raw_history
             .into_iter()
@@ -1745,9 +1834,22 @@ async fn send_chat_message(
                 content: redact_pii(&m.content, redact_emails).redacted_text,
             })
             .collect();
-        (clean_msg, clean_hist)
+        let clean_files = dropped_files
+            .into_iter()
+            .map(|mut att| {
+                if ai::is_text_attachment(&att) {
+                    if let Ok(raw_bytes) = BASE64_STANDARD.decode(att.data_base64.trim()) {
+                        let text = String::from_utf8_lossy(&raw_bytes);
+                        let redacted = redact_pii(&text, redact_emails).redacted_text;
+                        att.data_base64 = BASE64_STANDARD.encode(redacted.as_bytes());
+                    }
+                }
+                att
+            })
+            .collect();
+        (clean_msg, clean_hist, clean_files)
     } else {
-        (payload.user_message, raw_history)
+        (payload.user_message, raw_history, dropped_files)
     };
 
     let request_id = Uuid::new_v4().to_string();
@@ -1797,7 +1899,14 @@ async fn send_chat_message(
             let mem_lines = memories
                 .into_iter()
                 .take(12)
-                .map(|m| format!("- {}", m.content))
+                .map(|m| {
+                    let text = if privacy_on && !cfg.is_local() {
+                        redact_pii(&m.content, redact_emails).redacted_text
+                    } else {
+                        m.content
+                    };
+                    format!("- {text}")
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
             system_prompt.push_str(&format!("\n[User Memory]\n{mem_lines}"));
@@ -1817,7 +1926,7 @@ async fn send_chat_message(
         system_prompt,
         user_message: outbound_message,
         screen_context,
-        dropped_files,
+        dropped_files: outbound_files,
         history: outbound_history,
     };
 
@@ -2190,10 +2299,11 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        let key_str = shortcut.to_string();
-                        if key_str.to_ascii_lowercase().contains("alt")
-                            && key_str.to_ascii_lowercase().contains("keyo")
-                        {
+                        let is_kill_switch = shortcut.matches(
+                            Modifiers::CONTROL | Modifiers::ALT,
+                            Code::KeyO,
+                        );
+                        if is_kill_switch {
                             let app_c = app.clone();
                             tauri::async_runtime::spawn(async move {
                                 let state = app_c.state::<AppState>();

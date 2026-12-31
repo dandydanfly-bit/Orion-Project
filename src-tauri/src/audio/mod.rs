@@ -727,6 +727,7 @@ pub fn spawn_continuous_voice_loop(app: AppHandle, state: AppState) {
             if !enabled
                 || snoozed
                 || busy
+                || state.emergency_stop.load(Ordering::Relaxed)
                 || state.audio.is_recording()
                 || !matches!(mode, VoiceMode::WakeWord | VoiceMode::FullMic)
             {
@@ -770,7 +771,8 @@ pub fn spawn_continuous_voice_loop(app: AppHandle, state: AppState) {
                     }
                     let stop_now = {
                         let guard = state_watcher.inner.read().await;
-                        !guard.preferences.voice_listening_enabled
+                        state_watcher.emergency_stop.load(Ordering::Relaxed)
+                            || !guard.preferences.voice_listening_enabled
                             || guard.is_snoozed()
                             || state_watcher.audio.is_recording()
                             || !matches!(
