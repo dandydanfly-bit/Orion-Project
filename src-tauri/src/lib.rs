@@ -35,13 +35,15 @@ use crate::privacy::{redact_pii, RedactionReport};
 use crate::proactive::{spawn_proactive_and_recovery_loop, ProactiveOfferEvent, EVENT_PROACTIVE_OFFER};
 use crate::screen::{capture_clean_frame_now, spawn_screen_watcher};
 use crate::state::{
-    AppState, AppStateSnapshot, CoreState, CursorAgent, CursorMode, CursorUpdateEvent, DotPosition,
-    OrionPreferences, OrionStatus, ProviderConfig, ProviderConfigView, ProviderKind,
-    EVENT_AI_CHUNK, EVENT_PILL_PREFILL, EVENT_PREFERENCES_UPDATED, EVENT_VOICE_TRANSCRIPT,
-    MAX_AI_CURSORS,
+    AgentMode, AppState, AppStateSnapshot, CoreState, CursorAgent, CursorMode, CursorUpdateEvent,
+    DotPosition, OrionPreferences, OrionStatus, PrivacyLevel, ProviderConfig, ProviderConfigView,
+    ProviderKind, EVENT_AGENT_CONFIRM, EVENT_AI_CHUNK, EVENT_PILL_PREFILL,
+    EVENT_PREFERENCES_UPDATED, EVENT_TAKEOVER_BORDER, EVENT_VOICE_TRANSCRIPT, MAX_AI_CURSORS,
 };
 use crate::storage::config::{load_config, save_config, PersistedConfig};
-use crate::storage::db::{ConversationSummary, DailyUsageRow, OrionDb, StoredMessage};
+use crate::storage::db::{
+    ActionAuditRow, ConversationSummary, DailyUsageRow, OrionDb, StoredMessage, UserMemoryRow,
+};
 use crate::storage::keychain;
 use crate::system::{
     collect_system_specs, discover_local_ai as run_local_ai_discovery, LocalAiDiscoveryReport,
@@ -320,6 +322,256 @@ pub fn show_pill_internal(app: &AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
     }
+}
+
+const KILL_SWITCH_SHORTCUT: &str = "CommandOrControl+Alt+O";
+
+/// Shared helper to run a batch of OS actions safely with:
+/// - `AgentMode` enforcement (`Watch` = blocked, `Assist` = wait for 3s user idle on input actions, `Takeover` = border active)
+/// - `emergency_stop` kill-switch checks before every step
+/// - Dangerous-action confirmation gate (`RunCommand`, `WriteFile`, `CloseWindow`)
+/// - Exact DPI-scaled cursor gliding & SQLite Audit Log recording (PII-redacted).
+async fn run_agent_action_batch(
+    app: AppHandle,
+    state: AppState,
+    request_id: String,
+    user_command: String,
+    actions: Vec<agent::AgentAction>,
+) {
+    let (agent_mode, confirm_dangerous, privacy_on, redact_emails, allow_once, privacy_paused) = {
+        let guard = state.inner.read().await;
+        (
+            guard.preferences.agent_mode,
+            guard.preferences.confirm_dangerous_actions,
+            guard.preferences.auto_privacy_protect,
+            guard.preferences.redact_emails,
+            guard.is_allow_once_active(),
+            guard.privacy_guard_paused
+                && guard.preferences.auto_privacy_protect
+                && guard.preferences.privacy_level == PrivacyLevel::Strict
+                && !guard.is_allow_once_active(),
+        )
+    };
+
+    if agent_mode == AgentMode::Watch {
+        return;
+    }
+
+    let (sw, sh, scale) = primary_screen_metrics(&app);
+    let total = actions.len();
+
+    for (idx, act) in actions.into_iter().enumerate() {
+        if state.emergency_stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let label = act.display_label();
+
+        if privacy_paused && !allow_once {
+            let msg = "Diblokir oleh Auto-Privacy Protect (jendela sensitif).".to_string();
+            let _ = app.emit(
+                agent::EVENT_AGENT_ACTION,
+                agent::AgentActionResultEvent {
+                    request_id: request_id.clone(),
+                    step: idx + 1,
+                    total,
+                    label: label.clone(),
+                    ok: false,
+                    output: msg.clone(),
+                },
+            );
+            let _ = state.db.record_action_log(&user_command, &label, false, &msg);
+            continue;
+        }
+
+        // Fase 2: Dangerous actions require explicit user approval in Pill when enabled.
+        if confirm_dangerous && act.is_dangerous() {
+            {
+                let mut guard = state.inner.write().await;
+                guard.cursor_mode = CursorMode::WaitingApproval;
+                guard.cursor_hint = Some(format!("Menunggu izin: {label}"));
+            }
+            state.emit_cursor(&app).await;
+            let _ = app.emit(
+                EVENT_AGENT_CONFIRM,
+                serde_json::json!({
+                    "request_id": request_id,
+                    "label": label,
+                    "action": act,
+                }),
+            );
+            continue;
+        }
+
+        // Fase 1: Anti-Input-Collision in Assist mode — wait until user stops typing/moving mouse (>= 3s).
+        if agent_mode == AgentMode::Assist && act.requires_input_focus() {
+            let mut waited_ms = 0u64;
+            let mut showed_wait_hint = false;
+            while agent::user_idle_ms() < 3000 && waited_ms < 15_000 {
+                if state.emergency_stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                if !showed_wait_hint {
+                    showed_wait_hint = true;
+                    {
+                        let mut guard = state.inner.write().await;
+                        guard.cursor_mode = CursorMode::WaitingApproval;
+                        guard.cursor_hint = Some("Menunggu kamu selesai mengetik (idle 3d)…".to_string());
+                    }
+                    state.emit_cursor(&app).await;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                waited_ms += 150;
+            }
+        }
+
+        if state.emergency_stop.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let act_for_target = act.clone();
+        let (cx, cy) = tokio::task::spawn_blocking(move || {
+            agent::resolve_action_visual_target(&act_for_target, sw, sh, scale)
+        })
+        .await
+        .unwrap_or((sw * 0.42, 62.0));
+        {
+            let mut guard = state.inner.write().await;
+            guard.cursor_x = cx.clamp(16.0, (sw - 40.0).max(16.0));
+            guard.cursor_y = cy.clamp(12.0, (sh - 32.0).max(12.0));
+            guard.cursor_mode = CursorMode::Pointing;
+            guard.cursor_hint = Some(label.clone());
+        }
+        state.emit_cursor(&app).await;
+        tokio::time::sleep(std::time::Duration::from_millis(360)).await;
+
+        if state.emergency_stop.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let exec_res = tokio::task::spawn_blocking(move || agent::execute_action(&act))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+        let (ok, output) = match exec_res {
+            Ok(o) => (true, o),
+            Err(e) => (false, e),
+        };
+        let safe_cmd = if privacy_on {
+            redact_pii(&user_command, redact_emails).redacted_text
+        } else {
+            user_command.clone()
+        };
+        let safe_out = if privacy_on {
+            redact_pii(&output, redact_emails).redacted_text
+        } else {
+            output.clone()
+        };
+        let _ = state.db.record_action_log(&safe_cmd, &label, ok, &safe_out);
+
+        if !ok {
+            {
+                let mut guard = state.inner.write().await;
+                guard.cursor_mode = CursorMode::Error;
+                guard.cursor_hint = Some(format!("Gagal: {label}"));
+            }
+            state.emit_cursor(&app).await;
+        }
+
+        let _ = app.emit(
+            agent::EVENT_AGENT_ACTION,
+            agent::AgentActionResultEvent {
+                request_id: request_id.clone(),
+                step: idx + 1,
+                total,
+                label,
+                ok,
+                output,
+            },
+        );
+    }
+
+    if !state.emergency_stop.load(Ordering::Relaxed) {
+        {
+            let mut guard = state.inner.write().await;
+            if guard.cursor_mode != CursorMode::Error && guard.cursor_mode != CursorMode::WaitingApproval {
+                guard.cursor_mode = CursorMode::Idle;
+                guard.cursor_hint = Some("Aksi selesai ✓".to_string());
+            }
+        }
+        state.emit_cursor(&app).await;
+    }
+}
+
+#[tauri::command]
+async fn set_agent_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: AgentMode,
+) -> Result<AppStateSnapshot, String> {
+    {
+        let mut guard = state.inner.write().await;
+        guard.preferences.agent_mode = mode;
+        guard.preferences.os_agent_enabled = mode != AgentMode::Watch;
+    }
+    state.emergency_stop.store(false, Ordering::Relaxed);
+    persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
+    let _ = app.emit(EVENT_TAKEOVER_BORDER, mode == AgentMode::Takeover);
+    state.emit_status(&app).await;
+    Ok(build_snapshot(&state).await)
+}
+
+#[tauri::command]
+async fn emergency_stop_all(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppStateSnapshot, String> {
+    state.emergency_stop.store(true, Ordering::Relaxed);
+    state.audio.hard_mute();
+    state.cancel_active_chat().await;
+    {
+        let mut guard = state.inner.write().await;
+        if guard.preferences.agent_mode == AgentMode::Takeover {
+            guard.preferences.agent_mode = AgentMode::Assist;
+        }
+        guard.cursor_mode = CursorMode::Error;
+        guard.cursor_hint = Some("Dihentikan (Ctrl+Alt+O)".to_string());
+    }
+    let _ = app.emit(EVENT_TAKEOVER_BORDER, false);
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
+    state.emit_cursor(&app).await;
+    state.set_activity(&app, None, None).await;
+    Ok(build_snapshot(&state).await)
+}
+
+#[tauri::command]
+fn list_action_logs(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<ActionAuditRow>, String> {
+    state.db.list_action_logs(query.as_deref(), limit.unwrap_or(80))
+}
+
+#[tauri::command]
+fn clear_action_logs(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_action_logs()
+}
+
+#[tauri::command]
+fn list_memories(state: State<'_, AppState>) -> Result<Vec<UserMemoryRow>, String> {
+    state.db.list_memories()
+}
+
+#[tauri::command]
+fn add_memory(state: State<'_, AppState>, content: String) -> Result<UserMemoryRow, String> {
+    state.db.add_memory(&content)
+}
+
+#[tauri::command]
+fn delete_memory(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_memory(&id)
 }
 
 #[tauri::command]
@@ -1346,7 +1598,20 @@ async fn send_chat_message(
     state: State<'_, AppState>,
     payload: ChatRequestPayload,
 ) -> Result<ChatDispatchResult, String> {
-    let (cfg, privacy_on, redact_emails, allow_once, custom_sensitive, screen_on, share_specs, os_agent_on) = {
+    let (
+        cfg,
+        privacy_on,
+        privacy_level,
+        blur_zones,
+        redact_emails,
+        allow_once,
+        custom_sensitive,
+        screen_on,
+        share_specs,
+        os_agent_on,
+        agent_mode,
+        daily_budget,
+    ) = {
         let guard = state.inner.read().await;
         let p = guard
             .active_provider()
@@ -1355,14 +1620,30 @@ async fn send_chat_message(
         (
             p,
             guard.preferences.auto_privacy_protect,
+            guard.preferences.privacy_level,
+            guard.preferences.blur_zones.clone(),
             guard.preferences.redact_emails,
             guard.is_allow_once_active(),
             guard.preferences.sensitive_apps.clone(),
             guard.preferences.screen_awareness_enabled,
             guard.preferences.share_system_specs,
-            guard.preferences.os_agent_enabled,
+            guard.preferences.os_agent_enabled && guard.preferences.agent_mode != AgentMode::Watch,
+            guard.preferences.agent_mode,
+            guard.preferences.daily_token_budget,
         )
     };
+
+    // Fase 3: Enforce optional Daily Token Budget cap before making cloud calls.
+    if daily_budget > 0 && !cfg.is_local() {
+        let used = state.db.get_today_total_tokens();
+        if used >= daily_budget {
+            return Err(format!(
+                "Batas budget token harian tercapai ({used} / {daily_budget} token). Naikkan atau reset di Settings → AI Providers."
+            ));
+        }
+    }
+
+    state.emergency_stop.store(false, Ordering::Relaxed);
 
     let api_key = if cfg.requires_api_key() {
         keychain::load_api_key(&cfg.id)?
@@ -1408,7 +1689,11 @@ async fn send_chat_message(
         && screen_on
         && (immediate_actions.is_empty() || explicitly_asks_screen);
     if should_attach_screen {
-        let enforce_guard = privacy_on && !allow_once;
+        let effective_level = if !privacy_on || allow_once {
+            PrivacyLevel::Off
+        } else {
+            privacy_level
+        };
         let cached = {
             let guard = state.last_screen_frame.lock().await;
             guard.clone().filter(|f| CoreState::now_unix().saturating_sub(f.captured_at_unix) <= 20)
@@ -1417,7 +1702,7 @@ async fn send_chat_message(
             Some(f)
         } else {
             tokio::task::spawn_blocking(move || {
-                capture_clean_frame_now(&custom_sensitive, enforce_guard).ok()
+                capture_clean_frame_now(&custom_sensitive, effective_level, &blur_zones).ok()
             })
             .await
             .ok()
@@ -1477,77 +1762,13 @@ async fn send_chat_message(
     let ran_immediate = !immediate_actions.is_empty();
 
     // Launch direct OS actions immediately at t=0 in parallel with LLM streaming!
-    if ran_immediate {
+    if ran_immediate && agent_mode != AgentMode::Watch {
         let app_imm = app.clone();
         let state_imm = state.inner().clone();
         let req_imm = request_id.clone();
+        let cmd_imm = user_msg_for_agent.clone();
         tauri::async_runtime::spawn(async move {
-            let is_privacy_paused = {
-                let guard = state_imm.inner.read().await;
-                guard.privacy_guard_paused
-                    && guard.preferences.auto_privacy_protect
-                    && !guard.is_allow_once_active()
-            };
-            let (sw, sh, scale) = primary_screen_metrics(&app_imm);
-            let total = immediate_actions.len();
-            for (idx, act) in immediate_actions.into_iter().enumerate() {
-                let label = act.display_label();
-                if is_privacy_paused {
-                    let _ = app_imm.emit(
-                        agent::EVENT_AGENT_ACTION,
-                        agent::AgentActionResultEvent {
-                            request_id: req_imm.clone(),
-                            step: idx + 1,
-                            total,
-                            label,
-                            ok: false,
-                            output: "Diblokir oleh Auto-Privacy Protect (jendela sensitif).".to_string(),
-                        },
-                    );
-                    continue;
-                }
-                let act_for_target = act.clone();
-                let (cx, cy) = tokio::task::spawn_blocking(move || {
-                    agent::resolve_action_visual_target(&act_for_target, sw, sh, scale)
-                })
-                .await
-                .unwrap_or((sw * 0.42, 62.0));
-                {
-                    let mut guard = state_imm.inner.write().await;
-                    guard.cursor_x = cx.clamp(16.0, (sw - 40.0).max(16.0));
-                    guard.cursor_y = cy.clamp(12.0, (sh - 32.0).max(12.0));
-                    guard.cursor_mode = CursorMode::Pointing;
-                    guard.cursor_hint = Some(label.clone());
-                }
-                state_imm.emit_cursor(&app_imm).await;
-                // Smooth visual glide anticipation so the user sees Orion's cursor land on the exact button!
-                tokio::time::sleep(std::time::Duration::from_millis(380)).await;
-
-                let exec_res = tokio::task::spawn_blocking(move || agent::execute_action(&act))
-                    .await
-                    .unwrap_or_else(|e| Err(e.to_string()));
-                let (ok, output) = match exec_res {
-                    Ok(o) => (true, o),
-                    Err(e) => (false, e),
-                };
-                let _ = app_imm.emit(
-                    agent::EVENT_AGENT_ACTION,
-                    agent::AgentActionResultEvent {
-                        request_id: req_imm.clone(),
-                        step: idx + 1,
-                        total,
-                        label,
-                        ok,
-                        output,
-                    },
-                );
-            }
-            {
-                let mut guard = state_imm.inner.write().await;
-                guard.cursor_mode = CursorMode::Idle;
-                guard.cursor_hint = Some("Aksi selesai ✓".to_string());
-            }
-            state_imm.emit_cursor(&app_imm).await;
+            run_agent_action_batch(app_imm, state_imm, req_imm, cmd_imm, immediate_actions).await;
         });
     }
 
@@ -1571,7 +1792,18 @@ async fn send_chat_message(
             system_prompt.push_str(&format!("\n[System Specs] {s}"));
         }
     }
-    if os_agent_on {
+    if let Ok(memories) = state.db.list_memories() {
+        if !memories.is_empty() {
+            let mem_lines = memories
+                .into_iter()
+                .take(12)
+                .map(|m| format!("- {}", m.content))
+                .collect::<Vec<_>>()
+                .join("\n");
+            system_prompt.push_str(&format!("\n[User Memory]\n{mem_lines}"));
+        }
+    }
+    if os_agent_on && agent_mode != AgentMode::Watch {
         system_prompt.push_str(agent::AGENT_SYSTEM_INSTRUCTIONS);
         if let Ok(wins) = tokio::task::spawn_blocking(agent::list_visible_windows_os).await {
             if !wins.is_empty() {
@@ -1652,79 +1884,21 @@ async fn send_chat_message(
                 );
 
                 // Execute any <orion_action>{...}</orion_action> directives emitted by Orion
-                // (skipped if already executed immediately at t=0 to avoid duplicate runs).
-                if os_agent_on && !ran_immediate {
+                // (skipped if already executed immediately at t=0 or in Watch mode).
+                if os_agent_on && agent_mode != AgentMode::Watch && !ran_immediate {
                     let mut actions = agent::extract_agent_actions(&full_text);
                     if actions.is_empty() {
                         actions = agent::infer_direct_actions(&user_msg_for_agent);
                     }
-                    let total = actions.len();
-                    if total > 0 {
-                        let is_privacy_paused = {
-                            let guard = state_for_task.inner.read().await;
-                            guard.privacy_guard_paused
-                                && guard.preferences.auto_privacy_protect
-                                && !guard.is_allow_once_active()
-                        };
-                        let (sw, sh, scale) = primary_screen_metrics(&app_for_task);
-                        for (idx, act) in actions.into_iter().enumerate() {
-                            let label = act.display_label();
-                            if is_privacy_paused {
-                                let _ = app_for_task.emit(
-                                    agent::EVENT_AGENT_ACTION,
-                                    agent::AgentActionResultEvent {
-                                        request_id: req_id_for_task.clone(),
-                                        step: idx + 1,
-                                        total,
-                                        label,
-                                        ok: false,
-                                        output: "Diblokir oleh Auto-Privacy Protect (jendela sensitif).".to_string(),
-                                    },
-                                );
-                                continue;
-                            }
-                            let act_for_target = act.clone();
-                            let (cx, cy) = tokio::task::spawn_blocking(move || {
-                                agent::resolve_action_visual_target(&act_for_target, sw, sh, scale)
-                            })
-                            .await
-                            .unwrap_or((sw * 0.72, sh * 0.30));
-                            {
-                                let mut guard = state_for_task.inner.write().await;
-                                guard.cursor_x = cx.clamp(16.0, (sw - 40.0).max(16.0));
-                                guard.cursor_y = cy.clamp(12.0, (sh - 32.0).max(12.0));
-                                guard.cursor_mode = CursorMode::Pointing;
-                                guard.cursor_hint = Some(label.clone());
-                            }
-                            state_for_task.emit_cursor(&app_for_task).await;
-                            tokio::time::sleep(std::time::Duration::from_millis(380)).await;
-
-                            let exec_res =
-                                tokio::task::spawn_blocking(move || agent::execute_action(&act))
-                                    .await
-                                    .unwrap_or_else(|e| Err(e.to_string()));
-                            let (ok, output) = match exec_res {
-                                Ok(o) => (true, o),
-                                Err(e) => (false, e),
-                            };
-                            let _ = app_for_task.emit(
-                                agent::EVENT_AGENT_ACTION,
-                                agent::AgentActionResultEvent {
-                                    request_id: req_id_for_task.clone(),
-                                    step: idx + 1,
-                                    total,
-                                    label,
-                                    ok,
-                                    output,
-                                },
-                            );
-                        }
-                        {
-                            let mut guard = state_for_task.inner.write().await;
-                            guard.cursor_mode = CursorMode::Idle;
-                            guard.cursor_hint = Some("Aksi selesai ✓".to_string());
-                        }
-                        state_for_task.emit_cursor(&app_for_task).await;
+                    if !actions.is_empty() {
+                        run_agent_action_batch(
+                            app_for_task.clone(),
+                            state_for_task.clone(),
+                            req_id_for_task.clone(),
+                            user_msg_for_agent.clone(),
+                            actions,
+                        )
+                        .await;
                     }
                 }
 
@@ -2014,9 +2188,20 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
+                .with_handler(|app, shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
-                        toggle_pill_internal(app);
+                        let key_str = shortcut.to_string();
+                        if key_str.to_ascii_lowercase().contains("alt")
+                            && key_str.to_ascii_lowercase().contains("keyo")
+                        {
+                            let app_c = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let state = app_c.state::<AppState>();
+                                let _ = emergency_stop_all(app_c.clone(), state).await;
+                            });
+                        } else {
+                            toggle_pill_internal(app);
+                        }
                     }
                 })
                 .build(),
@@ -2045,6 +2230,10 @@ pub fn run() {
             if let Err(err) = register_shortcut_safe(app.handle(), &shortcut, None) {
                 eprintln!("[Orion] {err}");
                 app_state.inner.blocking_write().shortcut_error = Some(err);
+            }
+            // Fase 1: Always register Global Emergency Kill-Switch (`Ctrl+Alt+O`).
+            if let Err(err) = register_shortcut_safe(app.handle(), KILL_SWITCH_SHORTCUT, None) {
+                eprintln!("[Orion] Kill-switch Ctrl+Alt+O warning: {err}");
             }
 
             position_status_dot_with_size(app.handle(), dot_pos, false);
@@ -2159,7 +2348,14 @@ pub fn run() {
             toggle_auto_privacy,
             toggle_ai_cursor,
             toggle_os_agent,
+            set_agent_mode,
+            emergency_stop_all,
             execute_agent_action,
+            list_action_logs,
+            clear_action_logs,
+            list_memories,
+            add_memory,
+            delete_memory,
             get_cursor_state,
             get_cursors_snapshot,
             set_max_ai_cursors,

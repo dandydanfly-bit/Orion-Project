@@ -10,7 +10,48 @@ export type OrionStatus =
   | "snooze"
   | "privacy_paused";
 
-export type CursorMode = "idle" | "pointing" | "thinking" | "listening" | "hidden";
+export type CursorMode =
+  | "idle"
+  | "pointing"
+  | "thinking"
+  | "listening"
+  | "waiting_approval"
+  | "error"
+  | "hidden";
+
+export type AgentMode = "watch" | "assist" | "takeover";
+
+export type PrivacyLevel = "strict" | "smart_blur" | "off";
+
+export interface BlurZone {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface ActionAuditRow {
+  id: number;
+  created_at_unix: number;
+  user_command: string;
+  action_label: string;
+  ok: boolean;
+  output_summary: string;
+}
+
+export interface UserMemoryRow {
+  id: string;
+  content: string;
+  created_at_unix: number;
+}
+
+export interface AgentConfirmEvent {
+  request_id: string;
+  label: string;
+  action: Record<string, unknown>;
+}
 
 export type ProviderKind = "gemini" | "openai_compat" | "anthropic" | "ollama" | "demo";
 
@@ -58,6 +99,11 @@ export interface OrionPreferences {
   share_system_specs: boolean;
   os_agent_enabled: boolean;
   proactive_cursor_enabled: boolean;
+  agent_mode: AgentMode;
+  privacy_level: PrivacyLevel;
+  blur_zones?: BlurZone[];
+  confirm_dangerous_actions: boolean;
+  daily_token_budget: number;
 }
 
 export interface AppStateSnapshot {
@@ -80,6 +126,11 @@ export interface AppStateSnapshot {
   share_system_specs: boolean;
   os_agent_enabled: boolean;
   proactive_cursor_enabled: boolean;
+  agent_mode: AgentMode;
+  privacy_level: PrivacyLevel;
+  blur_zones?: BlurZone[];
+  confirm_dangerous_actions: boolean;
+  daily_token_budget: number;
 }
 
 export interface CursorAgent {
@@ -248,6 +299,8 @@ export const ORION_EVENTS = {
   PILL_PREFILL: "orion://pill-prefill",
   VOICE_TRANSCRIPT: "orion://voice-transcript",
   AGENT_ACTION: "orion://agent-action",
+  AGENT_CONFIRM: "orion://agent-confirm",
+  TAKEOVER_BORDER: "orion://takeover-border",
 } as const;
 
 export const orionIpc = {
@@ -263,6 +316,16 @@ export const orionIpc = {
   toggleAutoPrivacy: () => invoke<AppStateSnapshot>("toggle_auto_privacy"),
   toggleAiCursor: () => invoke<AppStateSnapshot>("toggle_ai_cursor"),
   toggleOsAgent: () => invoke<AppStateSnapshot>("toggle_os_agent"),
+  setAgentMode: (mode: AgentMode) => invoke<AppStateSnapshot>("set_agent_mode", { mode }),
+  emergencyStopAll: () => invoke<AppStateSnapshot>("emergency_stop_all"),
+  executeAgentAction: (action: Record<string, unknown>) =>
+    invoke<AgentActionResultEvent>("execute_agent_action", { action }),
+  listActionLogs: (query?: string, limit?: number) =>
+    invoke<ActionAuditRow[]>("list_action_logs", { query: query ?? null, limit: limit ?? null }),
+  clearActionLogs: () => invoke<void>("clear_action_logs"),
+  listMemories: () => invoke<UserMemoryRow[]>("list_memories"),
+  addMemory: (content: string) => invoke<UserMemoryRow>("add_memory", { content }),
+  deleteMemory: (id: string) => invoke<void>("delete_memory", { id }),
   getCursorState: () => invoke<CursorUpdateEvent>("get_cursor_state"),
   getCursorsSnapshot: () => invoke<CursorAgent[]>("get_cursors_snapshot"),
   setMaxAiCursors: (count: number) =>
@@ -397,4 +460,14 @@ export function onAgentAction(
   handler: (event: AgentActionResultEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<AgentActionResultEvent>(ORION_EVENTS.AGENT_ACTION, (e) => handler(e.payload));
+}
+
+export function onAgentConfirm(
+  handler: (event: AgentConfirmEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<AgentConfirmEvent>(ORION_EVENTS.AGENT_CONFIRM, (e) => handler(e.payload));
+}
+
+export function onTakeoverBorder(handler: (active: boolean) => void): Promise<UnlistenFn> {
+  return listen<boolean>(ORION_EVENTS.TAKEOVER_BORDER, (e) => handler(e.payload));
 }

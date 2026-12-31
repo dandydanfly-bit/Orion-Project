@@ -2,12 +2,17 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   onPreferencesUpdated,
   orionIpc,
+  type ActionAuditRow,
+  type AgentMode,
+  type BlurZone,
   type DailyUsageRow,
   type DotPosition,
   type LocalAiDiscoveryReport,
   type OrionPreferences,
+  type PrivacyLevel,
   type ProviderConfig,
   type ThemeMode,
+  type UserMemoryRow,
   type VoiceMode,
 } from "../../lib/ipc";
 import { applyTheme } from "../../lib/theme";
@@ -180,6 +185,10 @@ export function SettingsApp() {
   const [piiSample, setPiiSample] = useState("");
   const [piiPreview, setPiiPreview] = useState<string | null>(null);
   const [usageRows, setUsageRows] = useState<DailyUsageRow[]>([]);
+  const [auditLogs, setAuditLogs] = useState<ActionAuditRow[]>([]);
+  const [auditQuery, setAuditQuery] = useState("");
+  const [memories, setMemories] = useState<UserMemoryRow[]>([]);
+  const [memoryDraft, setMemoryDraft] = useState("");
   const [discovery, setDiscovery] = useState<LocalAiDiscoveryReport | null>(null);
   const [scanningLocal, setScanningLocal] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "err" | "info"; text: string } | null>(null);
@@ -198,11 +207,13 @@ export function SettingsApp() {
 
   async function refreshAll() {
     setLoading(true);
-    const [pRes, listRes, snapRes, usageRes] = await Promise.allSettled([
+    const [pRes, listRes, snapRes, usageRes, logsRes, memRes] = await Promise.allSettled([
       orionIpc.getPreferences(),
       orionIpc.listProviderConfigs(),
       orionIpc.getAppState(),
       orionIpc.getDailyUsage(),
+      orionIpc.listActionLogs(undefined, 50),
+      orionIpc.listMemories(),
     ]);
 
     if (pRes.status === "fulfilled") {
@@ -231,6 +242,12 @@ export function SettingsApp() {
 
     if (usageRes.status === "fulfilled") {
       setUsageRows(usageRes.value);
+    }
+    if (logsRes.status === "fulfilled") {
+      setAuditLogs(logsRes.value);
+    }
+    if (memRes.status === "fulfilled") {
+      setMemories(memRes.value);
     }
     setLoading(false);
   }
@@ -609,12 +626,97 @@ export function SettingsApp() {
                 </div>
                 <div className="border-t orion-divider">
                   <Toggle
-                    label="OS Desktop Agent (Kontrol Komputer & IDE)"
-                    hint="Izinkan Orion mengontrol jendela, membuka browser/URL, menggerakkan mouse/keyboard, dan mengakses workspace lewat ketikan maupun suara."
-                    checked={prefs.os_agent_enabled ?? true}
-                    onChange={(v) => void savePrefs({ os_agent_enabled: v })}
+                    label="Konfirmasi Aksi Berbahaya"
+                    hint="Minta persetujuan di Pill sebelum menjalankan perintah terminal, menulis file, atau menutup jendela."
+                    checked={prefs.confirm_dangerous_actions ?? true}
+                    onChange={(v) => void savePrefs({ confirm_dangerous_actions: v })}
                   />
                 </div>
+                <div className="border-t orion-divider py-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13px] font-medium">Mode Kerja Orion (Co-Pilot)</div>
+                      <div className="orion-muted text-[11px]">
+                        Watch: hanya saran · Assist: tunggu kamu idle 3d · Takeover: kontrol penuh + border (Ctrl+Alt+O Stop)
+                      </div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: "watch", label: "Watch (Saran)" },
+                        { id: "assist", label: "Assist (Default)" },
+                        { id: "takeover", label: "Takeover (Penuh)" },
+                      ] as { id: AgentMode; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          void orionIpc.setAgentMode(m.id).then(() => void refreshAll())
+                        }
+                        className={`orion-chip justify-center py-2 ${
+                          (prefs.agent_mode ?? "assist") === m.id ? "orion-chip-active" : ""
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+
+              <section className="orion-card p-4 flex flex-col gap-2.5">
+                <div className="text-[13px] font-medium">Memori Pribadi Orion (Transparan)</div>
+                <div className="orion-muted text-[11px]">
+                  Simpan preferensi agar Orion ingat (mis. folder tugas, browser favorit). Kamu bisa melihat &amp; menghapus kapan saja.
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={memoryDraft}
+                    onChange={(e) => setMemoryDraft(e.target.value)}
+                    placeholder="Contoh: Folder tugas di D:\Kuliah, gaya bahasa ringkas"
+                    className="orion-input flex-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!memoryDraft.trim()) return;
+                      void orionIpc.addMemory(memoryDraft.trim()).then((row) => {
+                        setMemories((prev) => [row, ...prev]);
+                        setMemoryDraft("");
+                        setNotice({ kind: "ok", text: "Memori ditambahkan." });
+                      });
+                    }}
+                    className="orion-btn orion-btn-primary shrink-0"
+                  >
+                    Simpan
+                  </button>
+                </div>
+                {memories.length > 0 && (
+                  <div className="flex flex-col gap-1.5 pt-1">
+                    {memories.map((m) => (
+                      <div
+                        key={m.id}
+                        className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded-lg border"
+                        style={{ background: "var(--ui-input)", borderColor: "var(--ui-border)" }}
+                      >
+                        <span className="truncate">{m.content}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void orionIpc.deleteMemory(m.id).then(() =>
+                              setMemories((prev) => prev.filter((x) => x.id !== m.id)),
+                            )
+                          }
+                          className="orion-btn orion-btn-danger !py-0.5 !px-2 !text-[10px] shrink-0"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
 
               <section className="orion-card p-4 flex flex-col gap-3.5">
@@ -1196,6 +1298,28 @@ export function SettingsApp() {
                     ))}
                   </div>
                 )}
+                {prefs && (
+                  <div className="border-t orion-divider pt-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-medium">Batas Budget Token Harian (0 = Tanpa Batas)</div>
+                      <div className="orion-muted text-[10.5px]">
+                        Otomatis hentikan panggilan cloud saat estimasi token harian tercapai.
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      step={5000}
+                      value={prefs.daily_token_budget ?? 0}
+                      onChange={(e) =>
+                        void savePrefs({
+                          daily_token_budget: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="orion-input w-28 font-mono text-right"
+                    />
+                  </div>
+                )}
               </section>
 
               {currentProvider && (
@@ -1536,6 +1660,145 @@ export function SettingsApp() {
                       }}
                     >
                       {piiPreview}
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t orion-divider py-3 flex flex-col gap-2">
+                  <div className="text-[13px] font-medium">Level Privasi Layar (3 Tingkat)</div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: "strict", label: "Strict (Pause)" },
+                        { id: "smart_blur", label: "Smart Blur (Lokal)" },
+                        { id: "off", label: "Off (Apa Adanya)" },
+                      ] as { id: PrivacyLevel; label: string }[]
+                    ).map((lvl) => (
+                      <button
+                        key={lvl.id}
+                        type="button"
+                        onClick={() => void savePrefs({ privacy_level: lvl.id })}
+                        className={`orion-chip justify-center py-2 ${
+                          (prefs.privacy_level ?? "strict") === lvl.id ? "orion-chip-active" : ""
+                        }`}
+                      >
+                        {lvl.label}
+                      </button>
+                    ))}
+                  </div>
+                  {(prefs.privacy_level ?? "strict") === "smart_blur" && (
+                    <div className="flex flex-col gap-2 pt-1">
+                      <div className="orion-muted text-[11px]">
+                        Area Sensor Blur Manual (diblur lokal di RAM sebelum unggah):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            { id: "top-right", label: "+ Pojok Kanan Atas (Saldo)", x: 0.68, y: 0.0, w: 0.32, h: 0.25 },
+                            { id: "left-sidebar", label: "+ Sidebar Kiri (Chat)", x: 0.0, y: 0.0, w: 0.24, h: 1.0 },
+                            { id: "bottom-bar", label: "+ Bar Bawah (Taskbar)", x: 0.0, y: 0.88, w: 1.0, h: 0.12 },
+                          ] as BlurZone[]
+                        ).map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => {
+                              const curr = prefs.blur_zones ?? [];
+                              if (curr.some((z) => z.id === preset.id)) return;
+                              void savePrefs({
+                                blur_zones: [...curr, { ...preset, label: preset.label.replace("+ ", "") }],
+                              });
+                            }}
+                            className="orion-btn !py-1 !px-2 !text-[10.5px]"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      {(prefs.blur_zones ?? []).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {(prefs.blur_zones ?? []).map((z) => (
+                            <span
+                              key={z.id}
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10.5px] border"
+                              style={{
+                                background: "var(--ui-accent-soft)",
+                                borderColor: "var(--ui-accent-border)",
+                                color: "var(--ui-accent-text)",
+                              }}
+                            >
+                              <span>{z.label}</span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void savePrefs({
+                                    blur_zones: (prefs.blur_zones ?? []).filter((b) => b.id !== z.id),
+                                  })
+                                }
+                                className="border-0 bg-transparent cursor-pointer font-bold"
+                                style={{ color: "inherit" }}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t orion-divider py-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium">Log Audit Aksi Orion</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void orionIpc.clearActionLogs().then(() => {
+                          setAuditLogs([]);
+                          setNotice({ kind: "ok", text: "Log audit aksi dihapus." });
+                        })
+                      }
+                      className="orion-btn orion-btn-danger !py-0.5 !px-2 !text-[10.5px]"
+                    >
+                      Hapus Log
+                    </button>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={auditQuery}
+                      onChange={(e) => setAuditQuery(e.target.value)}
+                      placeholder="Cari log aksi (mis. chrome, minimize)…"
+                      className="orion-input flex-1"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void orionIpc.listActionLogs(auditQuery || undefined, 50).then(setAuditLogs)
+                      }
+                      className="orion-btn shrink-0"
+                    >
+                      Cari
+                    </button>
+                  </div>
+                  {auditLogs.length === 0 ? (
+                    <div className="orion-muted text-[11px]">Belum ada log aksi tercatat.</div>
+                  ) : (
+                    <div className="orion-scroll max-h-36 overflow-y-auto flex flex-col gap-1">
+                      {auditLogs.slice(0, 20).map((row) => (
+                        <div
+                          key={row.id}
+                          className="text-[10.5px] px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2"
+                          style={{ background: "var(--ui-input)", borderColor: "var(--ui-border)" }}
+                        >
+                          <span className="truncate">
+                            <strong>{row.ok ? "✓" : "✗"}</strong> {row.action_label}
+                          </span>
+                          <span className="orion-tertiary truncate max-w-[42%]" title={row.output_summary}>
+                            {row.output_summary}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

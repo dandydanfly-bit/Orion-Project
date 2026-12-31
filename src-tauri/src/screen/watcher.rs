@@ -14,7 +14,7 @@ use tauri::AppHandle;
 use xcap::Monitor;
 
 use crate::privacy::window_guard::{current_active_window, evaluate_window_privacy};
-use crate::state::{AppState, CoreState, OrionStatus, ScreenFrame};
+use crate::state::{AppState, BlurZone, CoreState, OrionStatus, PrivacyLevel, ScreenFrame};
 
 const DIFF_THUMB_WIDTH: u32 = 320;
 const DIFF_THRESHOLD: f32 = 0.03; // >= 3% pixels noticeably changed
@@ -95,9 +95,65 @@ pub fn downscale_and_encode_jpeg(rgba: &RgbaImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Performs an immediate one-shot RAM capture honoring Auto-Privacy Guard.
-pub fn capture_clean_frame_now(custom_sensitive_apps: &[String], enforce_privacy: bool) -> Result<ScreenFrame, String> {
-    if enforce_privacy {
+/// Applies fast local mosaic pixel-blur directly on normalized `BlurZone` rectangles
+/// purely in RAM BEFORE JPEG encoding so sensitive balances/OTP/chat never leave the device.
+pub fn apply_local_blur_zones(rgba: &mut RgbaImage, zones: &[BlurZone]) {
+    if zones.is_empty() {
+        return;
+    }
+    let (img_w, img_h) = rgba.dimensions();
+    if img_w == 0 || img_h == 0 {
+        return;
+    }
+    let block: u32 = 16;
+    for z in zones {
+        let x0 = ((z.x.clamp(0.0, 1.0)) * img_w as f32).round() as u32;
+        let y0 = ((z.y.clamp(0.0, 1.0)) * img_h as f32).round() as u32;
+        let x1 = (((z.x + z.w).clamp(0.0, 1.0)) * img_w as f32).round() as u32;
+        let y1 = (((z.y + z.h).clamp(0.0, 1.0)) * img_h as f32).round() as u32;
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let mut by = y0;
+        while by < y1 {
+            let by_end = (by + block).min(y1);
+            let mut bx = x0;
+            while bx < x1 {
+                let bx_end = (bx + block).min(x1);
+                let (mut sr, mut sg, mut sb, mut cnt) = (0u64, 0u64, 0u64, 0u64);
+                for py in by..by_end {
+                    for px in bx..bx_end {
+                        let p = rgba.get_pixel(px, py);
+                        sr += p[0] as u64;
+                        sg += p[1] as u64;
+                        sb += p[2] as u64;
+                        cnt += 1;
+                    }
+                }
+                if let (Some(ar), Some(ag), Some(ab)) =
+                    (sr.checked_div(cnt), sg.checked_div(cnt), sb.checked_div(cnt))
+                {
+                    let avg = image::Rgba([ar as u8, ag as u8, ab as u8, 255]);
+                    for py in by..by_end {
+                        for px in bx..bx_end {
+                            rgba.put_pixel(px, py, avg);
+                        }
+                    }
+                }
+                bx += block;
+            }
+            by += block;
+        }
+    }
+}
+
+/// Performs an immediate one-shot RAM capture honoring 3-level Auto-Privacy Guard & Smart Blur.
+pub fn capture_clean_frame_now(
+    custom_sensitive_apps: &[String],
+    privacy_level: PrivacyLevel,
+    blur_zones: &[BlurZone],
+) -> Result<ScreenFrame, String> {
+    if privacy_level == PrivacyLevel::Strict {
         if let Some(win) = current_active_window() {
             let verdict = evaluate_window_privacy(&win, custom_sensitive_apps);
             if verdict.is_sensitive {
@@ -108,7 +164,10 @@ pub fn capture_clean_frame_now(custom_sensitive_apps: &[String], enforce_privacy
         }
     }
 
-    let rgba = capture_primary_rgba()?;
+    let mut rgba = capture_primary_rgba()?;
+    if privacy_level == PrivacyLevel::SmartBlur {
+        apply_local_blur_zones(&mut rgba, blur_zones);
+    }
     let bytes = downscale_and_encode_jpeg(&rgba)?;
     Ok(ScreenFrame {
         mime_type: "image/jpeg".to_string(),
@@ -122,18 +181,31 @@ pub fn spawn_screen_watcher(app: AppHandle, state: AppState) {
     tauri::async_runtime::spawn(async move {
         let mut prev_thumb: Option<GrayImage> = None;
         let mut pending_since: Option<Instant> = None;
+        let mut idle_skip_ticks: u32 = 0;
         let mut interval = tokio::time::interval(Duration::from_millis(WATCH_TICK_MS));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             interval.tick().await;
 
-            let (enabled, snoozed, privacy_on, allow_once, debounce_ms, custom_apps) = {
+            // Adaptive battery/RAM throttling: when user is idle > 30s, sample only every ~18s.
+            if crate::agent::user_idle_ms() > 30_000 {
+                idle_skip_ticks = idle_skip_ticks.wrapping_add(1);
+                if idle_skip_ticks % 22 != 0 {
+                    continue;
+                }
+            } else {
+                idle_skip_ticks = 0;
+            }
+
+            let (enabled, snoozed, privacy_on, privacy_level, blur_zones, allow_once, debounce_ms, custom_apps) = {
                 let guard = state.inner.read().await;
                 (
                     guard.preferences.screen_awareness_enabled,
                     guard.is_snoozed(),
                     guard.preferences.auto_privacy_protect,
+                    guard.preferences.privacy_level,
+                    guard.preferences.blur_zones.clone(),
                     guard.is_allow_once_active(),
                     guard.preferences.debounce_ms.clamp(500, 5000),
                     guard.preferences.sensitive_apps.clone(),
@@ -160,7 +232,10 @@ pub fn spawn_screen_watcher(app: AppHandle, state: AppState) {
                 }
 
                 let verdict = evaluate_window_privacy(win, &custom_apps);
-                let paused = verdict.is_sensitive && privacy_on && !allow_once;
+                let paused = verdict.is_sensitive
+                    && privacy_on
+                    && privacy_level == PrivacyLevel::Strict
+                    && !allow_once;
                 let changed_privacy = {
                     let mut guard = state.inner.write().await;
                     if guard.privacy_guard_paused != paused {
@@ -210,10 +285,17 @@ pub fn spawn_screen_watcher(app: AppHandle, state: AppState) {
             if let Some(started) = pending_since {
                 if started.elapsed() >= Duration::from_millis(debounce_ms) {
                     pending_since = None;
-                    if let Ok(bytes) =
-                        tokio::task::spawn_blocking(move || downscale_and_encode_jpeg(&rgba))
-                            .await
-                            .unwrap_or_else(|e| Err(e.to_string()))
+                    let apply_blur = privacy_on && privacy_level == PrivacyLevel::SmartBlur;
+                    let zones_for_blur = blur_zones.clone();
+                    if let Ok(bytes) = tokio::task::spawn_blocking(move || {
+                        let mut frame_rgba = rgba;
+                        if apply_blur {
+                            apply_local_blur_zones(&mut frame_rgba, &zones_for_blur);
+                        }
+                        downscale_and_encode_jpeg(&frame_rgba)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
                     {
                         // Overwrite single-slot ring buffer in RAM (zero memory growth).
                         *state.last_screen_frame.lock().await = Some(ScreenFrame {
@@ -279,5 +361,28 @@ mod tests {
         assert!(!jpeg.is_empty());
         assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]); // JPEG SOI marker
         assert!(jpeg.len() < 150_000);
+    }
+
+    #[test]
+    fn smart_blur_obscures_configured_zone_locally() {
+        let mut img = RgbaImage::from_pixel(160, 160, Rgba([20, 20, 20, 255]));
+        // Draw high-contrast white stripe inside the zone (0..80, 0..80)
+        for y in 0..80 {
+            for x in (0..80).step_by(2) {
+                img.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        let zones = vec![BlurZone {
+            id: "z1".into(),
+            label: "Saldo".into(),
+            x: 0.0,
+            y: 0.0,
+            w: 0.5,
+            h: 0.5,
+        }];
+        apply_local_blur_zones(&mut img, &zones);
+        // After mosaic blur, neighboring pixels inside the zone become uniform average (~130)
+        assert_eq!(img.get_pixel(0, 0)[0], img.get_pixel(1, 0)[0]);
+        assert!(img.get_pixel(0, 0)[0] > 100 && img.get_pixel(0, 0)[0] < 160);
     }
 }

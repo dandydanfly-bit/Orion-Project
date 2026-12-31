@@ -1,12 +1,14 @@
 import {
   onCursorsBatch,
   onCursorUpdate,
+  onTakeoverBorder,
   orionIpc,
   type CursorAgent,
   type CursorUpdateEvent,
 } from "../../lib/ipc";
 
 const layer = document.getElementById("cursors-layer") as HTMLDivElement | null;
+const takeoverBorder = document.getElementById("takeover-border") as HTMLDivElement | null;
 const nodes = new Map<string, HTMLDivElement>();
 
 function createCursorNode(agent: CursorAgent, index: number): HTMLDivElement {
@@ -140,6 +142,15 @@ async function init() {
 
   await onCursorsBatch(applyBatch);
   await onCursorUpdate(applySingleFallback);
+  await onTakeoverBorder((active) => {
+    takeoverBorder?.classList.toggle("hidden", !active);
+  });
+  try {
+    const st = await orionIpc.getAppState();
+    takeoverBorder?.classList.toggle("hidden", st.agent_mode !== "takeover");
+  } catch {
+    // Ignore initial state read failures.
+  }
 }
 
 void init();

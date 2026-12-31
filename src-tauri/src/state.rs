@@ -19,6 +19,8 @@ pub const EVENT_CURSOR_UPDATE: &str = "orion://cursor-update";
 pub const EVENT_CURSORS_BATCH: &str = "orion://cursors-batch";
 pub const EVENT_PILL_PREFILL: &str = "orion://pill-prefill";
 pub const EVENT_VOICE_TRANSCRIPT: &str = "orion://voice-transcript";
+pub const EVENT_AGENT_CONFIRM: &str = "orion://agent-confirm";
+pub const EVENT_TAKEOVER_BORDER: &str = "orion://takeover-border";
 
 pub const MAX_AI_CURSORS: usize = 10;
 
@@ -43,7 +45,44 @@ pub enum CursorMode {
     Pointing,
     Thinking,
     Listening,
+    WaitingApproval,
+    Error,
     Hidden,
+}
+
+/// Co-Pilot execution mode (`v2.0.0` Fase 1):
+/// - `Watch`: read-only advisor, never clicks/types/opens apps.
+/// - `Assist` (default): works in background & waits for user idle >= 3s before input actions.
+/// - `Takeover`: full desktop control with visible screen border & `Ctrl+Alt+O` kill-switch.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentMode {
+    Watch,
+    Assist,
+    Takeover,
+}
+
+/// 3-level Screen Privacy (`v2.0.0` Fase 2):
+/// - `Strict`: pauses capture on sensitive apps + purges RAM frame.
+/// - `SmartBlur`: applies local pixel blur on configured sensitive zones before JPEG encode.
+/// - `Off`: sees screen as-is (with explicit user warning).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyLevel {
+    Strict,
+    SmartBlur,
+    Off,
+}
+
+/// Normalized (`0.0..=1.0`) screen rectangle blurred locally on-device in `SmartBlur` mode.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlurZone {
+    pub id: String,
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +216,14 @@ fn default_one_u8() -> u8 {
     1
 }
 
+fn default_agent_mode() -> AgentMode {
+    AgentMode::Assist
+}
+
+fn default_privacy_level() -> PrivacyLevel {
+    PrivacyLevel::Strict
+}
+
 fn default_cursor_color() -> String {
     "#0A84FF".to_string()
 }
@@ -220,6 +267,16 @@ pub struct OrionPreferences {
     pub os_agent_enabled: bool,
     #[serde(default = "default_true")]
     pub proactive_cursor_enabled: bool,
+    #[serde(default = "default_agent_mode")]
+    pub agent_mode: AgentMode,
+    #[serde(default = "default_privacy_level")]
+    pub privacy_level: PrivacyLevel,
+    #[serde(default)]
+    pub blur_zones: Vec<BlurZone>,
+    #[serde(default = "default_true")]
+    pub confirm_dangerous_actions: bool,
+    #[serde(default)]
+    pub daily_token_budget: u64,
 }
 
 impl Default for OrionPreferences {
@@ -255,6 +312,11 @@ impl Default for OrionPreferences {
             share_system_specs: true,
             os_agent_enabled: true,
             proactive_cursor_enabled: true,
+            agent_mode: AgentMode::Assist,
+            privacy_level: PrivacyLevel::Strict,
+            blur_zones: Vec::new(),
+            confirm_dangerous_actions: true,
+            daily_token_budget: 0,
         }
     }
 }
@@ -409,6 +471,10 @@ pub struct AppStateSnapshot {
     pub share_system_specs: bool,
     pub os_agent_enabled: bool,
     pub proactive_cursor_enabled: bool,
+    pub agent_mode: AgentMode,
+    pub privacy_level: PrivacyLevel,
+    pub confirm_dangerous_actions: bool,
+    pub daily_token_budget: u64,
 }
 
 pub struct CoreState {
@@ -602,6 +668,10 @@ impl CoreState {
             share_system_specs: self.preferences.share_system_specs,
             os_agent_enabled: self.preferences.os_agent_enabled,
             proactive_cursor_enabled: self.preferences.proactive_cursor_enabled,
+            agent_mode: self.preferences.agent_mode,
+            privacy_level: self.preferences.privacy_level,
+            confirm_dangerous_actions: self.preferences.confirm_dangerous_actions,
+            daily_token_budget: self.preferences.daily_token_budget,
         }
     }
 }
@@ -613,6 +683,7 @@ pub struct AppState {
     pub db: Arc<OrionDb>,
     pub audio: Arc<AudioRecorder>,
     pub double_ctrl_flag: Arc<AtomicBool>,
+    pub emergency_stop: Arc<AtomicBool>,
     pub proactive: Arc<Mutex<ProactiveEngine>>,
     pub last_screen_frame: Arc<Mutex<Option<ScreenFrame>>>,
     pub cached_system_summary: Arc<RwLock<Option<String>>>,
@@ -632,6 +703,7 @@ impl AppState {
             db,
             audio: Arc::new(AudioRecorder::new()),
             double_ctrl_flag,
+            emergency_stop: Arc::new(AtomicBool::new(false)),
             proactive: Arc::new(Mutex::new(ProactiveEngine::default())),
             last_screen_frame: Arc::new(Mutex::new(None)),
             cached_system_summary: Arc::new(RwLock::new(None)),

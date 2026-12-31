@@ -46,6 +46,23 @@ pub struct DailyUsageRow {
     pub est_total_tokens: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionAuditRow {
+    pub id: i64,
+    pub created_at_unix: u64,
+    pub user_command: String,
+    pub action_label: String,
+    pub ok: bool,
+    pub output_summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserMemoryRow {
+    pub id: String,
+    pub content: String,
+    pub created_at_unix: u64,
+}
+
 pub struct OrionDb {
     conn: Mutex<Connection>,
 }
@@ -183,6 +200,21 @@ impl OrionDb {
                 est_input_chars INTEGER NOT NULL DEFAULT 0,
                 est_output_chars INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(date_key, provider_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS action_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at_unix INTEGER NOT NULL,
+                user_command TEXT NOT NULL,
+                action_label TEXT NOT NULL,
+                ok INTEGER NOT NULL,
+                output_summary TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_memories (
+                id TEXT PRIMARY KEY,
+                content TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL
             );
             ",
         )
@@ -447,6 +479,144 @@ impl OrionDb {
         }
         Ok(list)
     }
+
+    pub fn get_today_total_tokens(&self) -> u64 {
+        self.get_today_usage()
+            .map(|rows| rows.iter().map(|r| r.est_total_tokens).sum())
+            .unwrap_or(0)
+    }
+
+    pub fn record_action_log(
+        &self,
+        user_command: &str,
+        action_label: &str,
+        ok: bool,
+        output_summary: &str,
+    ) -> Result<(), String> {
+        let now = now_unix();
+        let conn = self.conn.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+        let clean_cmd: String = user_command.chars().take(180).collect();
+        let clean_out: String = output_summary.chars().take(240).collect();
+        conn.execute(
+            "INSERT INTO action_logs (created_at_unix, user_command, action_label, ok, output_summary)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now as i64, clean_cmd, action_label, if ok { 1 } else { 0 }, clean_out],
+        )
+        .map_err(|e| format!("SQLite record_action_log error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_action_logs(&self, query: Option<&str>, limit: usize) -> Result<Vec<ActionAuditRow>, String> {
+        let cap = limit.clamp(1, 200) as i64;
+        let conn = self.conn.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+        let q = query.map(str::trim).filter(|s| !s.is_empty());
+        let mut list = Vec::new();
+        if let Some(needle) = q {
+            let pattern = format!("%{needle}%");
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, created_at_unix, user_command, action_label, ok, output_summary
+                     FROM action_logs
+                     WHERE user_command LIKE ?1 OR action_label LIKE ?1 OR output_summary LIKE ?1
+                     ORDER BY id DESC LIMIT ?2",
+                )
+                .map_err(|e| format!("SQLite list_action_logs error: {e}"))?;
+            let rows = stmt
+                .query_map(params![pattern, cap], |row| {
+                    Ok(ActionAuditRow {
+                        id: row.get(0)?,
+                        created_at_unix: row.get::<_, i64>(1)?.max(0) as u64,
+                        user_command: row.get(2)?,
+                        action_label: row.get(3)?,
+                        ok: row.get::<_, i64>(4)? != 0,
+                        output_summary: row.get(5)?,
+                    })
+                })
+                .map_err(|e| format!("SQLite action_logs query error: {e}"))?;
+            for item in rows {
+                list.push(item.map_err(|e| format!("SQLite action row error: {e}"))?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, created_at_unix, user_command, action_label, ok, output_summary
+                     FROM action_logs ORDER BY id DESC LIMIT ?1",
+                )
+                .map_err(|e| format!("SQLite list_action_logs error: {e}"))?;
+            let rows = stmt
+                .query_map(params![cap], |row| {
+                    Ok(ActionAuditRow {
+                        id: row.get(0)?,
+                        created_at_unix: row.get::<_, i64>(1)?.max(0) as u64,
+                        user_command: row.get(2)?,
+                        action_label: row.get(3)?,
+                        ok: row.get::<_, i64>(4)? != 0,
+                        output_summary: row.get(5)?,
+                    })
+                })
+                .map_err(|e| format!("SQLite action_logs query error: {e}"))?;
+            for item in rows {
+                list.push(item.map_err(|e| format!("SQLite action row error: {e}"))?);
+            }
+        }
+        Ok(list)
+    }
+
+    pub fn clear_action_logs(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+        conn.execute("DELETE FROM action_logs", [])
+            .map_err(|e| format!("SQLite clear_action_logs error: {e}"))?;
+        Ok(())
+    }
+
+    pub fn add_memory(&self, content: &str) -> Result<UserMemoryRow, String> {
+        let clean = content.trim();
+        if clean.is_empty() {
+            return Err("Isi memori tidak boleh kosong.".to_string());
+        }
+        let id = Uuid::new_v4().to_string();
+        let now = now_unix();
+        let clipped: String = clean.chars().take(240).collect();
+        let conn = self.conn.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO user_memories (id, content, created_at_unix) VALUES (?1, ?2, ?3)",
+            params![id, clipped, now as i64],
+        )
+        .map_err(|e| format!("SQLite add_memory error: {e}"))?;
+        Ok(UserMemoryRow {
+            id,
+            content: clipped,
+            created_at_unix: now,
+        })
+    }
+
+    pub fn list_memories(&self) -> Result<Vec<UserMemoryRow>, String> {
+        let conn = self.conn.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, content, created_at_unix FROM user_memories ORDER BY created_at_unix DESC LIMIT 50")
+            .map_err(|e| format!("SQLite list_memories error: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(UserMemoryRow {
+                    id: row.get(0)?,
+                    content: row.get(1)?,
+                    created_at_unix: row.get::<_, i64>(2)?.max(0) as u64,
+                })
+            })
+            .map_err(|e| format!("SQLite list_memories query error: {e}"))?;
+        let mut list = Vec::new();
+        for item in rows {
+            list.push(item.map_err(|e| format!("SQLite memory row error: {e}"))?);
+        }
+        Ok(list)
+    }
+
+    pub fn delete_memory(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "SQLite mutex poisoned".to_string())?;
+        conn.execute("DELETE FROM user_memories WHERE id = ?1", params![id])
+            .map_err(|e| format!("SQLite delete_memory error: {e}"))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -518,5 +688,23 @@ mod tests {
         assert_eq!(gemini.request_count, 2);
         assert_eq!(gemini.est_total_tokens, 400);
         assert_eq!(utc_date_key(0), "1970-01-01");
+    }
+
+    #[test]
+    fn records_and_searches_action_logs_and_user_memories() {
+        let db = OrionDb::open_in_memory().expect("in-memory db");
+        db.record_action_log("buka chrome", "Buka aplikasi chrome", true, "OK")
+            .expect("log 1");
+        db.record_action_log("minimize explorer", "Minimize \"file explorer\"", true, "Minimized")
+            .expect("log 2");
+        assert_eq!(db.list_action_logs(None, 20).expect("all logs").len(), 2);
+        assert_eq!(db.list_action_logs(Some("chrome"), 20).expect("filtered").len(), 1);
+        db.clear_action_logs().expect("clear logs");
+        assert!(db.list_action_logs(None, 20).expect("empty logs").is_empty());
+
+        let m = db.add_memory("Browser favorit: Edge").expect("add mem");
+        assert_eq!(db.list_memories().expect("list mem").len(), 1);
+        db.delete_memory(&m.id).expect("del mem");
+        assert!(db.list_memories().expect("empty mem").is_empty());
     }
 }

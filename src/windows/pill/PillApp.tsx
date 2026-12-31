@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   onAgentAction,
+  onAgentConfirm,
   onAiChunk,
   onPillPrefill,
   onPreferencesUpdated,
@@ -16,6 +17,8 @@ import {
   onVoiceTranscript,
   orionIpc,
   type AgentActionResultEvent,
+  type AgentConfirmEvent,
+  type AgentMode,
   type AppStateSnapshot,
   type Attachment,
   type ConversationSummary,
@@ -75,6 +78,7 @@ export function PillApp() {
   const [speaking, setSpeaking] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
   const [agentActions, setAgentActions] = useState<AgentActionResultEvent[]>([]);
+  const [pendingConfirm, setPendingConfirm] = useState<AgentConfirmEvent | null>(null);
   const [voiceMode, setVoiceMode] = useState<"push_to_talk" | "wake_word" | "full_mic">("push_to_talk");
 
   const activeReqRef = useRef<string | null>(null);
@@ -108,6 +112,7 @@ export function PillApp() {
     let unlistenPrefs: (() => void) | undefined;
     let unlistenPrefill: (() => void) | undefined;
     let unlistenAgent: (() => void) | undefined;
+    let unlistenConfirm: (() => void) | undefined;
 
     void onAiChunk((chunk) => {
       if (activeReqRef.current && chunk.request_id !== activeReqRef.current) {
@@ -201,6 +206,12 @@ export function PillApp() {
       unlistenAgent = fn;
     });
 
+    void onAgentConfirm((ev) => {
+      setPendingConfirm(ev);
+    }).then((fn) => {
+      unlistenConfirm = fn;
+    });
+
     void onPillPrefill((prompt) => {
       setHistoryOpen(false);
       setError(null);
@@ -228,6 +239,7 @@ export function PillApp() {
       unlistenPrefs?.();
       unlistenPrefill?.();
       unlistenAgent?.();
+      unlistenConfirm?.();
     };
   }, []);
 
@@ -862,6 +874,41 @@ export function PillApp() {
                 </div>
               )}
 
+              {pendingConfirm && (
+                <div
+                  className="w-full px-3 py-2.5 rounded-xl border flex flex-col gap-2"
+                  style={{
+                    background: "var(--ui-warn-soft)",
+                    borderColor: "var(--ui-warn-border)",
+                    color: "var(--ui-warn-text)",
+                  }}
+                >
+                  <div className="text-[11.5px] font-semibold">
+                    ⚠ Konfirmasi Aksi Berisiko: {pendingConfirm.label}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const act = pendingConfirm.action;
+                        setPendingConfirm(null);
+                        void orionIpc.executeAgentAction(act).catch((e) => setError(String(e)));
+                      }}
+                      className="orion-btn orion-btn-success !py-1 !px-2.5 !text-[11px]"
+                    >
+                      Izinkan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingConfirm(null)}
+                      className="orion-btn orion-btn-danger !py-1 !px-2.5 !text-[11px]"
+                    >
+                      Tolak
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {agentActions.length > 0 && (
                 <div
                   className="w-full px-3 py-2.5 rounded-xl border flex flex-col gap-1.5"
@@ -933,6 +980,62 @@ export function PillApp() {
               >
                 {appState?.active_provider_id ?? "orion"}
               </span>
+              <div className="flex items-center gap-1">
+                {(["watch", "assist", "takeover"] as AgentMode[]).map((m) => {
+                  const active = (appState?.agent_mode ?? "assist") === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() =>
+                        void orionIpc.setAgentMode(m).then((s) => setAppState(s)).catch(() => {})
+                      }
+                      className="px-1.5 py-0.5 rounded text-[9.5px] uppercase tracking-wider font-semibold cursor-pointer border"
+                      style={{
+                        background: active
+                          ? m === "takeover"
+                            ? "var(--ui-warn-soft)"
+                            : "var(--ui-accent-soft)"
+                          : "transparent",
+                        borderColor: active
+                          ? m === "takeover"
+                            ? "var(--ui-warn-border)"
+                            : "var(--ui-accent-border)"
+                          : "var(--ui-border)",
+                        color: active
+                          ? m === "takeover"
+                            ? "var(--ui-warn-text)"
+                            : "var(--ui-accent-text)"
+                          : "var(--ui-text-tertiary)",
+                      }}
+                      title={
+                        m === "watch"
+                          ? "Watch: hanya lihat & saran"
+                          : m === "assist"
+                            ? "Assist: kerja aman & tunggu kamu idle 3 detik"
+                            : "Takeover: kontrol penuh + border layar (Ctrl+Alt+O Stop)"
+                      }
+                    >
+                      {m}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void orionIpc.emergencyStopAll().then((s) => setAppState(s)).catch(() => {})
+                  }
+                  className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold cursor-pointer border"
+                  style={{
+                    background: "var(--ui-danger-soft)",
+                    borderColor: "var(--ui-danger-border)",
+                    color: "var(--ui-danger-text)",
+                  }}
+                  title="Emergency Stop (Ctrl+Alt+O)"
+                >
+                  STOP
+                </button>
+              </div>
               {continuousVoiceActive && (
                 <span
                   className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
