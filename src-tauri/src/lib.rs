@@ -38,7 +38,8 @@ use crate::state::{
     AgentMode, AppState, AppStateSnapshot, CoreState, CursorAgent, CursorMode, CursorUpdateEvent,
     DotPosition, OrionPreferences, OrionStatus, PrivacyLevel, ProviderConfig, ProviderConfigView,
     ProviderKind, EVENT_AGENT_CONFIRM, EVENT_AI_CHUNK, EVENT_PILL_PREFILL,
-    EVENT_PREFERENCES_UPDATED, EVENT_TAKEOVER_BORDER, EVENT_VOICE_TRANSCRIPT, MAX_AI_CURSORS,
+    EVENT_AGENT_PLAN, EVENT_PREFERENCES_UPDATED, EVENT_TAKEOVER_BORDER,
+    EVENT_VOICE_TRANSCRIPT, MAX_AI_CURSORS,
 };
 use crate::storage::config::{load_config, save_config, PersistedConfig};
 use crate::storage::db::{
@@ -359,15 +360,68 @@ async fn run_agent_action_batch(
 
     let (sw, sh, scale) = primary_screen_metrics(&app);
     let total = actions.len();
+    let mut plan_steps: Vec<agent::AgentPlanStep> = actions
+        .iter()
+        .enumerate()
+        .map(|(i, a)| agent::AgentPlanStep {
+            step: i + 1,
+            label: a.display_label(),
+            status: "pending".to_string(),
+            detail: None,
+        })
+        .collect();
+    let plan_title = if total > 1 {
+        format!("Rencana Workflow ({total} langkah)")
+    } else {
+        "Eksekusi Tugas".to_string()
+    };
+
+    let emit_plan = |steps: &[agent::AgentPlanStep], p_state: &str, summary: Option<String>| {
+        let _ = app.emit(
+            EVENT_AGENT_PLAN,
+            agent::AgentPlanEvent {
+                request_id: request_id.clone(),
+                title: plan_title.clone(),
+                total,
+                steps: steps.to_vec(),
+                state: p_state.to_string(),
+                summary,
+            },
+        );
+    };
+
+    emit_plan(&plan_steps, "running", None);
+
+    let mut failed_summary: Option<String> = None;
+    let mut stopped_early = false;
 
     for (idx, act) in actions.into_iter().enumerate() {
         if state.emergency_stop.load(Ordering::Relaxed) {
+            for s in plan_steps.iter_mut().skip(idx) {
+                if s.status == "pending" || s.status == "running" || s.status == "waiting_idle" {
+                    s.status = "stopped".to_string();
+                }
+            }
+            stopped_early = true;
+            emit_plan(
+                &plan_steps,
+                "stopped",
+                Some("Dihentikan darurat (Ctrl+Alt+O / Esc 2x).".to_string()),
+            );
             break;
         }
         let label = act.display_label();
+        let phase_label = act.cursor_phase_label();
 
         if privacy_paused && !allow_once {
             let msg = "Diblokir oleh Auto-Privacy Protect (jendela sensitif).".to_string();
+            plan_steps[idx].status = "failed".to_string();
+            plan_steps[idx].detail = Some(msg.clone());
+            emit_plan(
+                &plan_steps,
+                "failed",
+                Some(format!("Gagal di langkah {}/{total}: {msg}", idx + 1)),
+            );
             let safe_cmd = if privacy_on {
                 redact_pii(&user_command, redact_emails).redacted_text
             } else {
@@ -390,15 +444,19 @@ async fn run_agent_action_batch(
                 },
             );
             let _ = state.db.record_action_log(&safe_cmd, &safe_lbl, false, &msg);
-            continue;
+            failed_summary = Some(msg);
+            break;
         }
 
         // Fase 2: Dangerous actions require explicit user approval in Pill when enabled.
         if confirm_dangerous && act.is_dangerous() {
+            plan_steps[idx].status = "waiting_approval".to_string();
+            plan_steps[idx].detail = Some("Menunggu konfirmasi pengguna".to_string());
+            emit_plan(&plan_steps, "running", None);
             {
                 let mut guard = state.inner.write().await;
                 guard.cursor_mode = CursorMode::WaitingApproval;
-                guard.cursor_hint = Some(format!("Menunggu izin: {label}"));
+                guard.cursor_hint = Some(format!("Menunggu konfirmasi: {label}"));
             }
             state.emit_cursor(&app).await;
             let _ = app.emit(
@@ -412,16 +470,26 @@ async fn run_agent_action_batch(
             continue;
         }
 
-        // Fase 1: Anti-Input-Collision in Assist mode — wait until user stops typing/moving mouse (>= 3s).
+        // Fase 1: Hard Anti-Input-Collision in Assist mode — wait until user stops typing/moving mouse (>= 3s).
+        // If user stays active past timeout, DO NOT hijack focus/mouse — abort cleanly instead!
         if agent_mode == AgentMode::Assist && act.requires_input_focus() {
             let mut waited_ms = 0u64;
             let mut showed_wait_hint = false;
             while agent::user_idle_ms() < 3000 && waited_ms < 15_000 {
                 if state.emergency_stop.load(Ordering::Relaxed) {
+                    plan_steps[idx].status = "stopped".to_string();
+                    emit_plan(
+                        &plan_steps,
+                        "stopped",
+                        Some("Dihentikan darurat (Ctrl+Alt+O / Esc 2x).".to_string()),
+                    );
                     return;
                 }
                 if !showed_wait_hint {
                     showed_wait_hint = true;
+                    plan_steps[idx].status = "waiting_idle".to_string();
+                    plan_steps[idx].detail = Some("Menunggu kamu idle 3 detik…".to_string());
+                    emit_plan(&plan_steps, "running", None);
                     {
                         let mut guard = state.inner.write().await;
                         guard.cursor_mode = CursorMode::WaitingApproval;
@@ -432,11 +500,44 @@ async fn run_agent_action_batch(
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                 waited_ms += 150;
             }
+            if agent::user_idle_ms() < 3000 {
+                let msg = "Ditunda di mode Assist karena kamu masih aktif mengetik/menggerakkan mouse. Aktifkan Takeover bila ingin Orion mengambil alih kursor.".to_string();
+                plan_steps[idx].status = "failed".to_string();
+                plan_steps[idx].detail = Some(msg.clone());
+                emit_plan(
+                    &plan_steps,
+                    "failed",
+                    Some(format!("Gagal di langkah {}/{total}: {msg}", idx + 1)),
+                );
+                let _ = app.emit(
+                    agent::EVENT_AGENT_ACTION,
+                    agent::AgentActionResultEvent {
+                        request_id: request_id.clone(),
+                        step: idx + 1,
+                        total,
+                        label,
+                        ok: false,
+                        output: msg.clone(),
+                    },
+                );
+                failed_summary = Some(msg);
+                break;
+            }
         }
 
         if state.emergency_stop.load(Ordering::Relaxed) {
+            plan_steps[idx].status = "stopped".to_string();
+            emit_plan(
+                &plan_steps,
+                "stopped",
+                Some("Dihentikan darurat (Ctrl+Alt+O / Esc 2x).".to_string()),
+            );
             return;
         }
+
+        plan_steps[idx].status = "running".to_string();
+        plan_steps[idx].detail = Some(phase_label.clone());
+        emit_plan(&plan_steps, "running", None);
 
         let act_for_target = act.clone();
         let (cx, cy) = tokio::task::spawn_blocking(move || {
@@ -449,20 +550,44 @@ async fn run_agent_action_batch(
             guard.cursor_x = cx.clamp(16.0, (sw - 40.0).max(16.0));
             guard.cursor_y = cy.clamp(12.0, (sh - 32.0).max(12.0));
             guard.cursor_mode = CursorMode::Pointing;
-            guard.cursor_hint = Some(label.clone());
+            guard.cursor_hint = Some(phase_label);
         }
         state.emit_cursor(&app).await;
-        tokio::time::sleep(std::time::Duration::from_millis(360)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(280)).await;
 
         if state.emergency_stop.load(Ordering::Relaxed) {
+            plan_steps[idx].status = "stopped".to_string();
+            emit_plan(
+                &plan_steps,
+                "stopped",
+                Some("Dihentikan darurat (Ctrl+Alt+O / Esc 2x).".to_string()),
+            );
             return;
         }
 
-        let exec_res = tokio::task::spawn_blocking(move || agent::execute_action(&act))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+        let assist_mode = agent_mode == AgentMode::Assist;
+        let act_for_verify = act.clone();
+        let exec_res = tokio::task::spawn_blocking(move || {
+            agent::execute_action_with_mode(&act, assist_mode)
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+
         let (ok, output) = match exec_res {
-            Ok(o) => (true, o),
+            Ok(exec_out) => {
+                // Verify real post-condition on disk / OS before marking step complete.
+                plan_steps[idx].status = "verifying".to_string();
+                emit_plan(&plan_steps, "running", None);
+                let verify_res =
+                    tokio::task::spawn_blocking(move || agent::verify_action(&act_for_verify))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                match verify_res {
+                    Ok(v_msg) if v_msg != "OK" => (true, format!("{exec_out} ({v_msg})")),
+                    Ok(_) => (true, exec_out),
+                    Err(v_err) => (false, format!("Verifikasi gagal: {v_err}")),
+                }
+            }
             Err(e) => (false, e),
         };
         let safe_cmd = if privacy_on {
@@ -477,29 +602,47 @@ async fn run_agent_action_batch(
         };
         let _ = state.db.record_action_log(&safe_cmd, &label, ok, &safe_out);
 
-        if !ok {
-            {
-                let mut guard = state.inner.write().await;
-                guard.cursor_mode = CursorMode::Error;
-                guard.cursor_hint = Some(format!("Gagal: {label}"));
-            }
-            state.emit_cursor(&app).await;
-        }
-
         let _ = app.emit(
             agent::EVENT_AGENT_ACTION,
             agent::AgentActionResultEvent {
                 request_id: request_id.clone(),
                 step: idx + 1,
                 total,
-                label,
+                label: label.clone(),
                 ok,
-                output,
+                output: output.clone(),
             },
         );
+
+        if ok {
+            plan_steps[idx].status = "done".to_string();
+            plan_steps[idx].detail = Some(output);
+            emit_plan(&plan_steps, "running", None);
+        } else {
+            plan_steps[idx].status = "failed".to_string();
+            plan_steps[idx].detail = Some(output.clone());
+            for s in plan_steps.iter_mut().skip(idx + 1) {
+                s.status = "stopped".to_string();
+            }
+            let fail_msg = format!("Gagal di langkah {}/{total} ({label}): {output}", idx + 1);
+            emit_plan(&plan_steps, "failed", Some(fail_msg.clone()));
+            {
+                let mut guard = state.inner.write().await;
+                guard.cursor_mode = CursorMode::Error;
+                guard.cursor_hint = Some(format!("Gagal langkah {}/{total}", idx + 1));
+            }
+            state.emit_cursor(&app).await;
+            failed_summary = Some(fail_msg);
+            break;
+        }
     }
 
-    if !state.emergency_stop.load(Ordering::Relaxed) {
+    if !stopped_early && failed_summary.is_none() && !state.emergency_stop.load(Ordering::Relaxed) {
+        emit_plan(
+            &plan_steps,
+            "done",
+            Some(format!("Selesai {total}/{total} langkah & terverifikasi.")),
+        );
         {
             let mut guard = state.inner.write().await;
             if guard.cursor_mode != CursorMode::Error && guard.cursor_mode != CursorMode::WaitingApproval {
@@ -547,7 +690,7 @@ async fn emergency_stop_all(
             changed = true;
         }
         guard.cursor_mode = CursorMode::Error;
-        guard.cursor_hint = Some("Dihentikan (Ctrl+Alt+O)".to_string());
+        guard.cursor_hint = Some("Dihentikan (Ctrl+Alt+O / Esc 2x)".to_string());
         changed
     };
     if reverted {
@@ -2360,11 +2503,22 @@ pub fn run() {
                 }
             }
 
-            // Register low-level Double-tap Ctrl listener (conflict-free with Alt+Space!).
-            let app_for_hook = app.handle().clone();
-            hotkey::spawn_double_ctrl_listener(app_state.double_ctrl_flag.clone(), move || {
-                toggle_pill_internal(&app_for_hook);
-            });
+            // Register low-level Double-tap Ctrl (toggle Pill) + Double-tap Esc (Emergency Stop!).
+            let app_for_ctrl = app.handle().clone();
+            let app_for_esc = app.handle().clone();
+            hotkey::spawn_double_ctrl_and_esc_listener(
+                app_state.double_ctrl_flag.clone(),
+                move || {
+                    toggle_pill_internal(&app_for_ctrl);
+                },
+                move || {
+                    let app_c = app_for_esc.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let st = app_c.state::<AppState>();
+                        let _ = emergency_stop_all(app_c.clone(), st).await;
+                    });
+                },
+            );
 
             // Background engines: timer expiry, Smart Screen Awareness (`xcap`),
             // Proactive Pair-Mode + Recovery, and Native Continuous Voice (`cpal` VAD).

@@ -67,8 +67,19 @@ function updateNode(el: HTMLDivElement, agent: CursorAgent) {
   const flipLeft = agent.x > Math.max(320, window.innerWidth - 280);
   el.className = `cursor-root ${agent.visible ? agent.mode : "hidden"}${flipLeft ? " flip-left" : ""}`;
 
+  const modeTag: Record<string, string> = {
+    thinking: "Berpikir",
+    pointing: "Aksi",
+    listening: "Dengar",
+    waiting_approval: "Izin",
+    error: "Stop",
+  };
   const label = el.querySelector(".cursor-label");
-  if (label) label.textContent = agent.label || "Orion";
+  if (label) {
+    const base = agent.label || "Orion";
+    const tag = modeTag[agent.mode];
+    label.textContent = tag ? `${base} · ${tag}` : base;
+  }
 
   const hint = el.querySelector(".cursor-hint");
   if (hint) {

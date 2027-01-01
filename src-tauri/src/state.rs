@@ -20,6 +20,7 @@ pub const EVENT_CURSORS_BATCH: &str = "orion://cursors-batch";
 pub const EVENT_PILL_PREFILL: &str = "orion://pill-prefill";
 pub const EVENT_VOICE_TRANSCRIPT: &str = "orion://voice-transcript";
 pub const EVENT_AGENT_CONFIRM: &str = "orion://agent-confirm";
+pub const EVENT_AGENT_PLAN: &str = "orion://agent-plan";
 pub const EVENT_TAKEOVER_BORDER: &str = "orion://takeover-border";
 
 pub const MAX_AI_CURSORS: usize = 10;

@@ -139,19 +139,39 @@ body {
   box-shadow: 0 0 6px rgba(255, 255, 255, 0.65);
 }
 
+.cursor-root.thinking {
+  --cursor-color: #8b5cf6;
+}
+
+.cursor-root.pointing {
+  --cursor-color: #0ea5e9;
+}
+
+.cursor-root.listening {
+  --cursor-color: #10b981;
+}
+
+.cursor-root.waiting_approval {
+  --cursor-color: #f59e0b;
+}
+
+.cursor-root.error {
+  --cursor-color: #ef4444;
+}
+
 .cursor-root.thinking .cursor-badge,
 .cursor-root.listening .cursor-badge {
   animation: badge-pulse 1.15s ease-in-out infinite;
 }
 
 .cursor-root.thinking .badge-dot {
-  background: #ffffff;
-  box-shadow: 0 0 8px #ffffff;
+  background: #ede9fe;
+  box-shadow: 0 0 8px #ddd6fe;
 }
 
 .cursor-root.listening .badge-dot {
-  background: #facc15;
-  box-shadow: 0 0 8px #facc15;
+  background: #fef08a;
+  box-shadow: 0 0 8px #fde047;
 }
 
 .cursor-root.waiting_approval .cursor-badge {

@@ -10,6 +10,7 @@ import {
 import {
   onAgentAction,
   onAgentConfirm,
+  onAgentPlan,
   onAiChunk,
   onPillPrefill,
   onPreferencesUpdated,
@@ -19,6 +20,7 @@ import {
   type AgentActionResultEvent,
   type AgentConfirmEvent,
   type AgentMode,
+  type AgentPlanEvent,
   type AppStateSnapshot,
   type Attachment,
   type ConversationSummary,
@@ -78,6 +80,7 @@ export function PillApp() {
   const [speaking, setSpeaking] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
   const [agentActions, setAgentActions] = useState<AgentActionResultEvent[]>([]);
+  const [agentPlan, setAgentPlan] = useState<AgentPlanEvent | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<AgentConfirmEvent | null>(null);
   const [voiceMode, setVoiceMode] = useState<"push_to_talk" | "wake_word" | "full_mic">("push_to_talk");
 
@@ -112,6 +115,7 @@ export function PillApp() {
     let unlistenPrefs: (() => void) | undefined;
     let unlistenPrefill: (() => void) | undefined;
     let unlistenAgent: (() => void) | undefined;
+    let unlistenPlan: (() => void) | undefined;
     let unlistenConfirm: (() => void) | undefined;
 
     void onAiChunk((chunk) => {
@@ -212,6 +216,12 @@ export function PillApp() {
       unlistenConfirm = fn;
     });
 
+    void onAgentPlan((ev) => {
+      setAgentPlan(ev);
+    }).then((fn) => {
+      unlistenPlan = fn;
+    });
+
     void onPillPrefill((prompt) => {
       setHistoryOpen(false);
       setError(null);
@@ -239,6 +249,7 @@ export function PillApp() {
       unlistenPrefs?.();
       unlistenPrefill?.();
       unlistenAgent?.();
+      unlistenPlan?.();
       unlistenConfirm?.();
     };
   }, []);
@@ -251,12 +262,12 @@ export function PillApp() {
 
   useEffect(() => {
     const hasPanel = Boolean(
-      historyOpen || messages.length > 0 || streamingText || error || streaming,
+      historyOpen || messages.length > 0 || streamingText || error || streaming || agentPlan,
     );
     const hasChips = attachments.length > 0;
     const targetHeight = hasPanel ? 540 : hasChips ? 136 : 76;
     void orionIpc.setPillHeight(targetHeight);
-  }, [historyOpen, messages.length, streamingText, error, streaming, attachments.length]);
+  }, [historyOpen, messages.length, streamingText, error, streaming, attachments.length, agentPlan]);
 
   async function refreshConversations() {
     try {
@@ -371,6 +382,7 @@ export function PillApp() {
     setHistoryOpen(false);
     setError(null);
     setAgentActions([]);
+    setAgentPlan(null);
     setCopiedLast(false);
     streamingBufferRef.current = "";
     setStreamingText("");
@@ -531,12 +543,12 @@ export function PillApp() {
           : undefined;
 
   const showPanel = Boolean(
-    historyOpen || messages.length > 0 || streamingText || error || streaming,
+    historyOpen || messages.length > 0 || streamingText || error || streaming || agentPlan,
   );
 
   return (
     <div
-      className="flex flex-col gap-2 p-2 h-screen w-screen box-border"
+      className="flex flex-col gap-2 p-2 h-screen w-screen box-border overflow-hidden"
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
@@ -909,7 +921,95 @@ export function PillApp() {
                 </div>
               )}
 
-              {agentActions.length > 0 && (
+              {agentPlan && (
+                <div
+                  className="w-full px-3 py-2.5 rounded-xl border flex flex-col gap-1.5"
+                  style={{
+                    background: "var(--ui-sidebar)",
+                    borderColor:
+                      agentPlan.state === "failed"
+                        ? "var(--ui-danger-border)"
+                        : agentPlan.state === "done"
+                          ? "var(--ui-success-border)"
+                          : "var(--ui-border-strong)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase tracking-wider font-semibold orion-tertiary">
+                      {agentPlan.title}
+                    </span>
+                    <span
+                      className="text-[10px] font-semibold uppercase"
+                      style={{
+                        color:
+                          agentPlan.state === "done"
+                            ? "var(--ui-success-text)"
+                            : agentPlan.state === "failed" || agentPlan.state === "stopped"
+                              ? "var(--ui-danger-text)"
+                              : "var(--ui-warn-text)",
+                      }}
+                    >
+                      {agentPlan.state === "done"
+                        ? "Selesai"
+                        : agentPlan.state === "failed"
+                          ? "Gagal"
+                          : agentPlan.state === "stopped"
+                            ? "Berhenti"
+                            : "Berjalan"}
+                    </span>
+                  </div>
+                  {agentPlan.steps.map((s) => {
+                    const icon =
+                      s.status === "done"
+                        ? "✓"
+                        : s.status === "failed"
+                          ? "✗"
+                          : s.status === "stopped"
+                            ? "■"
+                            : s.status === "verifying"
+                              ? "◎"
+                              : s.status === "running"
+                                ? "●"
+                                : s.status === "waiting_idle" || s.status === "waiting_approval"
+                                  ? "⏳"
+                                  : "○";
+                    const tone =
+                      s.status === "done"
+                        ? "var(--ui-success-text)"
+                        : s.status === "failed" || s.status === "stopped"
+                          ? "var(--ui-danger-text)"
+                          : s.status === "waiting_idle" || s.status === "waiting_approval"
+                            ? "var(--ui-warn-text)"
+                            : "var(--orion-text-primary)";
+                    return (
+                      <div
+                        key={`${agentPlan.request_id}-plan-${s.step}`}
+                        className="flex items-start justify-between gap-2 text-[11px] leading-snug"
+                        style={{ color: tone }}
+                      >
+                        <span>
+                          {icon} {s.step}/{agentPlan.total} · {s.label}
+                        </span>
+                        {s.detail && (
+                          <span
+                            className="text-[10px] opacity-80 truncate max-w-[44%]"
+                            title={s.detail}
+                          >
+                            {s.detail}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {agentPlan.summary && (
+                    <div className="text-[10.5px] pt-1 border-t orion-divider opacity-90">
+                      {agentPlan.summary}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {agentActions.length > 0 && !agentPlan && (
                 <div
                   className="w-full px-3 py-2.5 rounded-xl border flex flex-col gap-1.5"
                   style={{

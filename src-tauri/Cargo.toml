@@ -1,6 +1,6 @@
 [package]
 name = "orion"
-version = "2.0.1"
+version = "2.1.0"
 description = "Orion — Personal OS-Level AI Companion"
 authors = ["Orion Contributors"]
 edition = "2021"
@@ -21,7 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 async-trait = "0.1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "multipart", "blocking"] }
 futures-util = "0.3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
 thiserror = "2"

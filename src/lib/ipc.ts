@@ -289,6 +289,30 @@ export interface AgentActionResultEvent {
   output: string;
 }
 
+export interface AgentPlanStep {
+  step: number;
+  label: string;
+  status:
+    | "pending"
+    | "waiting_idle"
+    | "waiting_approval"
+    | "running"
+    | "verifying"
+    | "done"
+    | "failed"
+    | "stopped";
+  detail?: string | null;
+}
+
+export interface AgentPlanEvent {
+  request_id: string;
+  title: string;
+  total: number;
+  steps: AgentPlanStep[];
+  state: "running" | "done" | "failed" | "stopped";
+  summary?: string | null;
+}
+
 export const ORION_EVENTS = {
   STATUS_CHANGED: "orion://status-changed",
   AI_CHUNK: "orion://ai-chunk",
@@ -300,6 +324,7 @@ export const ORION_EVENTS = {
   VOICE_TRANSCRIPT: "orion://voice-transcript",
   AGENT_ACTION: "orion://agent-action",
   AGENT_CONFIRM: "orion://agent-confirm",
+  AGENT_PLAN: "orion://agent-plan",
   TAKEOVER_BORDER: "orion://takeover-border",
 } as const;
 
@@ -466,6 +491,12 @@ export function onAgentConfirm(
   handler: (event: AgentConfirmEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<AgentConfirmEvent>(ORION_EVENTS.AGENT_CONFIRM, (e) => handler(e.payload));
+}
+
+export function onAgentPlan(
+  handler: (event: AgentPlanEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<AgentPlanEvent>(ORION_EVENTS.AGENT_PLAN, (e) => handler(e.payload));
 }
 
 export function onTakeoverBorder(handler: (active: boolean) => void): Promise<UnlistenFn> {
