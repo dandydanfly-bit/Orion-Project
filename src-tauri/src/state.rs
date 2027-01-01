@@ -225,6 +225,10 @@ fn default_privacy_level() -> PrivacyLevel {
     PrivacyLevel::Strict
 }
 
+fn default_six_u8() -> u8 {
+    6
+}
+
 fn default_cursor_color() -> String {
     "#0A84FF".to_string()
 }
@@ -278,6 +282,12 @@ pub struct OrionPreferences {
     pub confirm_dangerous_actions: bool,
     #[serde(default)]
     pub daily_token_budget: u64,
+    #[serde(default)]
+    pub full_access_mode: bool,
+    #[serde(default = "default_true")]
+    pub autonomous_loop_enabled: bool,
+    #[serde(default = "default_six_u8")]
+    pub max_agent_steps: u8,
 }
 
 impl Default for OrionPreferences {
@@ -318,6 +328,9 @@ impl Default for OrionPreferences {
             blur_zones: Vec::new(),
             confirm_dangerous_actions: true,
             daily_token_budget: 0,
+            full_access_mode: false,
+            autonomous_loop_enabled: true,
+            max_agent_steps: 6,
         }
     }
 }
@@ -476,6 +489,9 @@ pub struct AppStateSnapshot {
     pub privacy_level: PrivacyLevel,
     pub confirm_dangerous_actions: bool,
     pub daily_token_budget: u64,
+    pub full_access_mode: bool,
+    pub autonomous_loop_enabled: bool,
+    pub max_agent_steps: u8,
 }
 
 pub struct CoreState {
@@ -673,6 +689,9 @@ impl CoreState {
             privacy_level: self.preferences.privacy_level,
             confirm_dangerous_actions: self.preferences.confirm_dangerous_actions,
             daily_token_budget: self.preferences.daily_token_budget,
+            full_access_mode: self.preferences.full_access_mode,
+            autonomous_loop_enabled: self.preferences.autonomous_loop_enabled,
+            max_agent_steps: self.preferences.max_agent_steps.clamp(1, 12),
         }
     }
 }

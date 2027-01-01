@@ -632,6 +632,56 @@ export function SettingsApp() {
                     onChange={(v) => void savePrefs({ confirm_dangerous_actions: v })}
                   />
                 </div>
+                <div className="border-t orion-divider">
+                  <Toggle
+                    label="Loop Otonom Multi-Putaran (Visual ReAct)"
+                    hint="Orion melihat hasil & screenshot terbaru lalu otomatis mengoreksi/melanjutkan sampai selesai (maks. batas putaran & 60d)."
+                    checked={prefs.autonomous_loop_enabled ?? true}
+                    onChange={(v) => void savePrefs({ autonomous_loop_enabled: v })}
+                  />
+                  {(prefs.autonomous_loop_enabled ?? true) && (
+                    <div className="flex items-center justify-between gap-3 pb-3 pt-1">
+                      <span className="orion-muted text-[11px]">
+                        Batas Maks. Putaran ReAct per tugas
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="range"
+                          min={1}
+                          max={12}
+                          value={prefs.max_agent_steps ?? 6}
+                          onChange={(e) =>
+                            void savePrefs({ max_agent_steps: Number(e.target.value) })
+                          }
+                          className="w-28"
+                        />
+                        <span className="text-[11.5px] font-semibold tabular-nums w-8 text-right">
+                          {prefs.max_agent_steps ?? 6}x
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <div className="border-t orion-divider">
+                  <Toggle
+                    label="Mode Akses Penuh Desktop (Eksperimen Pribadi)"
+                    hint="Membuka akses baca/tulis/eksekusi ke .env, folder sistem, script (.ps1/.bat/.cmd), dan perintah seperti curl. Tetap mengunci anti-brick (format/diskpart/bcdedit), vault password browser, orion_settings.json, serta Ctrl+Alt+O / Esc 2x."
+                    checked={prefs.full_access_mode ?? false}
+                    onChange={(v) => void savePrefs({ full_access_mode: v })}
+                  />
+                  {(prefs.full_access_mode ?? false) && (
+                    <div
+                      className="mb-2.5 px-2.5 py-1.5 rounded-lg text-[10.5px] border"
+                      style={{
+                        background: "var(--ui-warn-soft)",
+                        borderColor: "var(--ui-warn-border)",
+                        color: "var(--ui-warn-text)",
+                      }}
+                    >
+                      Peringatan: Mode Akses Penuh aktif. Gunakan hanya untuk eksperimen pribadi, dan tetap aktifkan Konfirmasi Aksi Berbahaya bila tidak ingin eksekusi terminal otomatis.
+                    </div>
+                  )}
+                </div>
                 <div className="border-t orion-divider py-3 flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
                     <div>

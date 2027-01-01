@@ -165,7 +165,9 @@ impl AiProvider for OpenAiCompatProvider {
             .map_err(AiError::from_reqwest)?;
 
         // Auto-fallback: if a text-only model (e.g. Groq openai/gpt-oss-20b) rejects array
-        // image_url content with HTTP 400, transparently retry with a plain string payload.
+        // image_url content with HTTP 400, retry with a plain string payload AND surface an
+        // honest warning so the user knows the screenshot was NOT sent to the model.
+        let mut fell_back_text_only = false;
         if res.status().as_u16() == 400 && has_attachments {
             let err_body = res.text().await.unwrap_or_default();
             let err_lower = err_body.to_ascii_lowercase();
@@ -175,6 +177,7 @@ impl AiProvider for OpenAiCompatProvider {
                 || err_lower.contains("multimodal")
             {
                 let text_payload = self.build_payload(&req, true);
+                fell_back_text_only = req.screen_context.is_some();
                 res = self
                     .apply_auth(self.client.post(&url))
                     .json(&text_payload)
@@ -195,6 +198,15 @@ impl AiProvider for OpenAiCompatProvider {
         let mut stream = res.bytes_stream();
         let mut buffer: Vec<u8> = Vec::new();
         let mut full_text = String::new();
+
+        if fell_back_text_only {
+            let notice = format!(
+                "> *Catatan: Model `{}` bersifat text-only (tidak mendukung input gambar), sehingga screenshot layar tidak dikirim. Ganti ke model Vision di Settings → AI Providers agar Orion bisa melihat layar.*\n\n",
+                self.model
+            );
+            full_text.push_str(&notice);
+            on_chunk(notice);
+        }
 
         while let Some(item) = stream.next().await {
             let bytes = item.map_err(AiError::from_reqwest)?;

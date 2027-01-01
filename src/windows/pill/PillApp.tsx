@@ -37,6 +37,8 @@ function stripOrionActions(raw: string): string {
   return raw
     .replace(/<orion_action>[\s\S]*?<\/orion_action>/g, "")
     .replace(/<orion_action>[\s\S]*$/g, "")
+    .replace(/<orion_done\s*\/?>/gi, "")
+    .replace(/<orion_continue\s*\/?>/gi, "")
     .trim();
 }
 
@@ -197,6 +199,10 @@ export function PillApp() {
               voice_listening_enabled: prefs.voice_listening_enabled,
               os_agent_enabled: prefs.os_agent_enabled,
               proactive_cursor_enabled: prefs.proactive_cursor_enabled,
+              agent_mode: prefs.agent_mode,
+              full_access_mode: prefs.full_access_mode,
+              autonomous_loop_enabled: prefs.autonomous_loop_enabled,
+              max_agent_steps: prefs.max_agent_steps,
             }
           : prev,
       );
@@ -1131,10 +1137,23 @@ export function PillApp() {
                     borderColor: "var(--ui-danger-border)",
                     color: "var(--ui-danger-text)",
                   }}
-                  title="Emergency Stop (Ctrl+Alt+O)"
+                  title="Emergency Stop (Ctrl+Alt+O / Esc 2x)"
                 >
                   STOP
                 </button>
+                {appState?.full_access_mode && (
+                  <span
+                    className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold border"
+                    style={{
+                      background: "var(--ui-warn-soft)",
+                      borderColor: "var(--ui-warn-border)",
+                      color: "var(--ui-warn-text)",
+                    }}
+                    title="Mode Akses Penuh Desktop (Eksperimen Pribadi) sedang aktif"
+                  >
+                    FULL
+                  </span>
+                )}
               </div>
               {continuousVoiceActive && (
                 <span

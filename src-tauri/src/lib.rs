@@ -332,18 +332,37 @@ const KILL_SWITCH_SHORTCUT: &str = "CommandOrControl+Alt+O";
 /// - `emergency_stop` kill-switch checks before every step
 /// - Dangerous-action confirmation gate (`RunCommand`, `WriteFile`, `CloseWindow`)
 /// - Exact DPI-scaled cursor gliding & SQLite Audit Log recording (PII-redacted).
+#[derive(Debug, Default)]
+struct AgentBatchReport {
+    lines: Vec<String>,
+    any_failed: bool,
+    any_observable: bool,
+    waiting_approval: bool,
+    stopped: bool,
+}
+
 async fn run_agent_action_batch(
     app: AppHandle,
     state: AppState,
     request_id: String,
     user_command: String,
     actions: Vec<agent::AgentAction>,
-) {
-    let (agent_mode, confirm_dangerous, privacy_on, redact_emails, allow_once, privacy_paused) = {
+) -> AgentBatchReport {
+    let mut report = AgentBatchReport::default();
+    let (
+        agent_mode,
+        confirm_dangerous,
+        full_access_mode,
+        privacy_on,
+        redact_emails,
+        allow_once,
+        privacy_paused,
+    ) = {
         let guard = state.inner.read().await;
         (
             guard.preferences.agent_mode,
             guard.preferences.confirm_dangerous_actions,
+            guard.preferences.full_access_mode,
             guard.preferences.auto_privacy_protect,
             guard.preferences.redact_emails,
             guard.is_allow_once_active(),
@@ -355,7 +374,7 @@ async fn run_agent_action_batch(
     };
 
     if agent_mode == AgentMode::Watch {
-        return;
+        return report;
     }
 
     let (sw, sh, scale) = primary_screen_metrics(&app);
@@ -444,6 +463,8 @@ async fn run_agent_action_batch(
                 },
             );
             let _ = state.db.record_action_log(&safe_cmd, &safe_lbl, false, &msg);
+            report.any_failed = true;
+            report.lines.push(format!("[{}/{}] ✗ {label}: {msg}", idx + 1, total));
             failed_summary = Some(msg);
             break;
         }
@@ -467,6 +488,10 @@ async fn run_agent_action_batch(
                     "action": act,
                 }),
             );
+            report.waiting_approval = true;
+            report
+                .lines
+                .push(format!("[{}/{}] ⏳ {label}: menunggu konfirmasi pengguna", idx + 1, total));
             continue;
         }
 
@@ -483,7 +508,8 @@ async fn run_agent_action_batch(
                         "stopped",
                         Some("Dihentikan darurat (Ctrl+Alt+O / Esc 2x).".to_string()),
                     );
-                    return;
+                    report.stopped = true;
+                    return report;
                 }
                 if !showed_wait_hint {
                     showed_wait_hint = true;
@@ -515,11 +541,13 @@ async fn run_agent_action_batch(
                         request_id: request_id.clone(),
                         step: idx + 1,
                         total,
-                        label,
+                        label: label.clone(),
                         ok: false,
                         output: msg.clone(),
                     },
                 );
+                report.any_failed = true;
+                report.lines.push(format!("[{}/{}] ✗ {label}: {msg}", idx + 1, total));
                 failed_summary = Some(msg);
                 break;
             }
@@ -532,7 +560,8 @@ async fn run_agent_action_batch(
                 "stopped",
                 Some("Dihentikan darurat (Ctrl+Alt+O / Esc 2x).".to_string()),
             );
-            return;
+            report.stopped = true;
+            return report;
         }
 
         plan_steps[idx].status = "running".to_string();
@@ -553,7 +582,7 @@ async fn run_agent_action_batch(
             guard.cursor_hint = Some(phase_label);
         }
         state.emit_cursor(&app).await;
-        tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(220)).await;
 
         if state.emergency_stop.load(Ordering::Relaxed) {
             plan_steps[idx].status = "stopped".to_string();
@@ -562,13 +591,15 @@ async fn run_agent_action_batch(
                 "stopped",
                 Some("Dihentikan darurat (Ctrl+Alt+O / Esc 2x).".to_string()),
             );
-            return;
+            report.stopped = true;
+            return report;
         }
 
         let assist_mode = agent_mode == AgentMode::Assist;
+        let is_observable = act.returns_observable_data();
         let act_for_verify = act.clone();
         let exec_res = tokio::task::spawn_blocking(move || {
-            agent::execute_action_with_mode(&act, assist_mode)
+            agent::execute_action_with_options(&act, assist_mode, full_access_mode)
         })
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
@@ -615,10 +646,20 @@ async fn run_agent_action_batch(
         );
 
         if ok {
+            if is_observable {
+                report.any_observable = true;
+            }
+            report
+                .lines
+                .push(format!("[{}/{}] ✓ {label}: {safe_out}", idx + 1, total));
             plan_steps[idx].status = "done".to_string();
             plan_steps[idx].detail = Some(output);
             emit_plan(&plan_steps, "running", None);
         } else {
+            report.any_failed = true;
+            report
+                .lines
+                .push(format!("[{}/{}] ✗ {label}: {safe_out}", idx + 1, total));
             plan_steps[idx].status = "failed".to_string();
             plan_steps[idx].detail = Some(output.clone());
             for s in plan_steps.iter_mut().skip(idx + 1) {
@@ -637,6 +678,10 @@ async fn run_agent_action_batch(
         }
     }
 
+    if stopped_early {
+        report.stopped = true;
+    }
+
     if !stopped_early && failed_summary.is_none() && !state.emergency_stop.load(Ordering::Relaxed) {
         emit_plan(
             &plan_steps,
@@ -652,6 +697,7 @@ async fn run_agent_action_batch(
         }
         state.emit_cursor(&app).await;
     }
+    report
 }
 
 #[tauri::command]
@@ -764,11 +810,12 @@ async fn execute_agent_action(
     state: State<'_, AppState>,
     action: agent::AgentAction,
 ) -> Result<agent::AgentActionResultEvent, String> {
-    let (enabled, agent_mode, privacy_on, redact_emails, privacy_paused) = {
+    let (enabled, agent_mode, full_access_mode, privacy_on, redact_emails, privacy_paused) = {
         let guard = state.inner.read().await;
         (
             guard.preferences.os_agent_enabled,
             guard.preferences.agent_mode,
+            guard.preferences.full_access_mode,
             guard.preferences.auto_privacy_protect,
             guard.preferences.redact_emails,
             guard.privacy_guard_paused
@@ -797,9 +844,12 @@ async fn execute_agent_action(
         }
         state.emit_cursor(&app).await;
     }
-    let res = tokio::task::spawn_blocking(move || agent::execute_action(&action))
-        .await
-        .map_err(|e| e.to_string())?;
+    let assist_mode = agent_mode == AgentMode::Assist;
+    let res = tokio::task::spawn_blocking(move || {
+        agent::execute_action_with_options(&action, assist_mode, full_access_mode)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let (ok, output) = match res {
         Ok(out) => (true, out),
         Err(err) => (false, err),
@@ -856,7 +906,8 @@ async fn update_preferences(
     preferences: OrionPreferences,
 ) -> Result<OrionPreferences, String> {
     let mut preferences = preferences;
-    // Clamp and cap user-configured Smart Blur zones so malformed payloads cannot spike RAM.
+    // Clamp and cap user-configured Smart Blur zones & autonomous ReAct step ceiling.
+    preferences.max_agent_steps = preferences.max_agent_steps.clamp(1, 12);
     preferences.blur_zones.truncate(16);
     for z in &mut preferences.blur_zones {
         z.x = z.x.clamp(0.0, 1.0);
@@ -1842,6 +1893,9 @@ async fn send_chat_message(
         os_agent_on,
         agent_mode,
         daily_budget,
+        full_access_mode,
+        autonomous_loop_enabled,
+        max_agent_steps,
     ) = {
         let guard = state.inner.read().await;
         let p = guard
@@ -1861,6 +1915,9 @@ async fn send_chat_message(
             guard.preferences.os_agent_enabled && guard.preferences.agent_mode != AgentMode::Watch,
             guard.preferences.agent_mode,
             guard.preferences.daily_token_budget,
+            guard.preferences.full_access_mode,
+            guard.preferences.autonomous_loop_enabled,
+            guard.preferences.max_agent_steps.clamp(1, 12) as usize,
         )
     };
 
@@ -1881,7 +1938,7 @@ async fn send_chat_message(
     } else {
         None
     };
-    let provider = build_provider(&cfg, api_key).map_err(|e| e.to_string())?;
+    let provider: Arc<dyn ai::AiProvider> = build_provider(&cfg, api_key).map_err(|e| e.to_string())?;
 
     state.cancel_active_chat().await;
 
@@ -1919,7 +1976,7 @@ async fn send_chat_message(
     let should_attach_screen = payload.attach_screen_context.unwrap_or(false)
         && screen_on
         && (immediate_actions.is_empty() || explicitly_asks_screen);
-    if should_attach_screen {
+    let frame_opt = if should_attach_screen {
         let effective_level = if !privacy_on || allow_once {
             PrivacyLevel::Off
         } else {
@@ -1929,24 +1986,28 @@ async fn send_chat_message(
             let guard = state.last_screen_frame.lock().await;
             guard.clone().filter(|f| CoreState::now_unix().saturating_sub(f.captured_at_unix) <= 20)
         };
-        let frame_opt = if let Some(f) = cached {
+        if let Some(f) = cached {
             Some(f)
         } else {
+            let cs = custom_sensitive.clone();
+            let bz = blur_zones.clone();
             tokio::task::spawn_blocking(move || {
-                capture_clean_frame_now(&custom_sensitive, effective_level, &blur_zones).ok()
+                capture_clean_frame_now(&cs, effective_level, &bz).ok()
             })
             .await
             .ok()
             .flatten()
-        };
-        if let Some(frame) = frame_opt {
-            attachment_names.push("screen-context.jpg".to_string());
-            screen_context = Some(Attachment {
-                mime_type: frame.mime_type,
-                data_base64: BASE64_STANDARD.encode(&frame.bytes),
-                file_name: Some("screen-context.jpg".to_string()),
-            });
         }
+    } else {
+        None
+    };
+    if let Some(frame) = frame_opt {
+        attachment_names.push("screen-context.jpg".to_string());
+        screen_context = Some(Attachment {
+            mime_type: frame.mime_type,
+            data_base64: BASE64_STANDARD.encode(&frame.bytes),
+            file_name: Some("screen-context.jpg".to_string()),
+        });
     }
 
     let conversation_id = state
@@ -2005,16 +2066,34 @@ async fn send_chat_message(
     let app_for_task = app.clone();
     let state_for_task = state.inner().clone();
     let ran_immediate = !immediate_actions.is_empty();
+    let immediate_is_observable = immediate_actions.iter().any(|a| a.returns_observable_data());
+    let mut immediate_data_block: Option<String> = None;
 
-    // Launch direct OS actions immediately at t=0 in parallel with LLM streaming!
+    // For real-time observable tools (weather, FX, crypto, news, CPU/RAM, clipboard, find files),
+    // execute & await immediately so the real live output is injected right into Round 1!
+    // For pure desktop launchers (Chrome, YouTube, media keys, wallpaper), keep instant parallel t=0!
     if ran_immediate && agent_mode != AgentMode::Watch {
-        let app_imm = app.clone();
-        let state_imm = state.inner().clone();
-        let req_imm = request_id.clone();
-        let cmd_imm = user_msg_for_agent.clone();
-        tauri::async_runtime::spawn(async move {
-            run_agent_action_batch(app_imm, state_imm, req_imm, cmd_imm, immediate_actions).await;
-        });
+        if immediate_is_observable {
+            let rep = run_agent_action_batch(
+                app.clone(),
+                state.inner().clone(),
+                request_id.clone(),
+                user_msg_for_agent.clone(),
+                immediate_actions,
+            )
+            .await;
+            if !rep.lines.is_empty() {
+                immediate_data_block = Some(rep.lines.join("\n"));
+            }
+        } else {
+            let app_imm = app.clone();
+            let state_imm = state.inner().clone();
+            let req_imm = request_id.clone();
+            let cmd_imm = user_msg_for_agent.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = run_agent_action_batch(app_imm, state_imm, req_imm, cmd_imm, immediate_actions).await;
+            });
+        }
     }
 
     let mut system_prompt = payload
@@ -2057,6 +2136,9 @@ async fn send_chat_message(
     }
     if os_agent_on && agent_mode != AgentMode::Watch {
         system_prompt.push_str(agent::AGENT_SYSTEM_INSTRUCTIONS);
+        if full_access_mode {
+            system_prompt.push_str("\n[Mode Akses Penuh Pribadi: AKTIF — akses file/script sistem non-destruktif dibuka sesuai izin pengguna.]");
+        }
         if let Ok(wins) = tokio::task::spawn_blocking(agent::list_visible_windows_os).await {
             if !wins.is_empty() {
                 let sample = wins.into_iter().take(12).collect::<Vec<_>>().join(" | ");
@@ -2065,9 +2147,18 @@ async fn send_chat_message(
         }
     }
 
+    let initial_user_msg = match immediate_data_block {
+        Some(data) => format!(
+            "{outbound_message}\n\n[Data Real-Time Terkini — Jawab berdasarkan data nyata ini tanpa mengarang]\n{data}"
+        ),
+        None => outbound_message,
+    };
+
+    let base_system_prompt = system_prompt.clone();
+    let base_history = outbound_history.clone();
     let chat_req = ChatRequest {
         system_prompt,
-        user_message: outbound_message,
+        user_message: initial_user_msg.clone(),
         screen_context,
         dropped_files: outbound_files,
         history: outbound_history,
@@ -2077,72 +2168,134 @@ async fn send_chat_message(
         .set_activity(&app, Some(OrionStatus::Thinking), None)
         .await;
 
-    let est_input_chars = chat_req.user_message.len()
-        + chat_req.system_prompt.len()
-        + chat_req.history.iter().map(|m| m.content.len()).sum::<usize>();
+    let max_rounds = if autonomous_loop_enabled && os_agent_on && agent_mode != AgentMode::Watch {
+        max_agent_steps.clamp(1, 12)
+    } else {
+        1
+    };
+    let is_local_provider = cfg.is_local();
+    let loop_started = std::time::Instant::now();
+    let effective_privacy_level = if !privacy_on || allow_once {
+        PrivacyLevel::Off
+    } else {
+        privacy_level
+    };
+    let attach_screen_enabled = payload.attach_screen_context.unwrap_or(false) && screen_on;
 
     let handle = tauri::async_runtime::spawn(async move {
-        let app_chunk = app_for_task.clone();
-        let req_chunk = req_id_for_task.clone();
-        let conv_chunk = conv_id_for_task.clone();
-        let result = provider
-            .stream_chat(
-                chat_req,
-                Box::new(move |delta| {
-                    let _ = app_chunk.emit(
+        let mut combined_reply = String::new();
+        let mut loop_history = base_history;
+        let mut current_req = chat_req;
+        let mut round = 1usize;
+
+        loop {
+            if state_for_task.emergency_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if round > 1 && daily_budget > 0 && !is_local_provider {
+                let used = state_for_task.db.get_today_total_tokens();
+                if used >= daily_budget {
+                    let msg = format!("\n\n*(Loop otonom berhenti: budget token harian {used}/{daily_budget} tercapai.)*");
+                    combined_reply.push_str(&msg);
+                    let _ = app_for_task.emit(
                         EVENT_AI_CHUNK,
                         AiChunkEvent {
-                            request_id: req_chunk.clone(),
-                            conversation_id: conv_chunk.clone(),
-                            delta,
+                            request_id: req_id_for_task.clone(),
+                            conversation_id: conv_id_for_task.clone(),
+                            delta: msg,
                             done: false,
                             error: None,
                         },
                     );
-                }),
-            )
-            .await;
-
-        let is_current = state_for_task.active_request_id.read().await.as_deref()
-            == Some(req_id_for_task.as_str());
-        if !is_current {
-            return;
-        }
-        *state_for_task.active_request_id.write().await = None;
-
-        match result {
-            Ok(full_text) => {
-                let _ = state_for_task
-                    .db
-                    .record_usage(&provider_id_for_task, est_input_chars, full_text.len());
-                if !full_text.trim().is_empty() {
-                    let _ = state_for_task.db.append_message(
-                        &conv_id_for_task,
-                        ChatRole::Assistant,
-                        &full_text,
-                        &[],
-                        Some(&provider_id_for_task),
-                    );
+                    break;
                 }
+            }
+
+            let est_input_chars = current_req.user_message.len()
+                + current_req.system_prompt.len()
+                + current_req.history.iter().map(|m| m.content.len()).sum::<usize>();
+
+            if round > 1 {
+                let header = format!("\n\n---\n**Putaran {round}/{max_rounds}:** ");
+                combined_reply.push_str(&header);
                 let _ = app_for_task.emit(
                     EVENT_AI_CHUNK,
                     AiChunkEvent {
                         request_id: req_id_for_task.clone(),
-                        conversation_id: conv_id_for_task,
-                        delta: String::new(),
-                        done: true,
+                        conversation_id: conv_id_for_task.clone(),
+                        delta: header,
+                        done: false,
                         error: None,
                     },
                 );
+            }
 
-                // Execute any <orion_action>{...}</orion_action> directives emitted by Orion
-                // (skipped if already executed immediately at t=0 or in Watch mode).
-                if os_agent_on && agent_mode != AgentMode::Watch && !ran_immediate {
-                    let mut actions = agent::extract_agent_actions(&full_text);
-                    if actions.is_empty() {
-                        actions = agent::infer_direct_actions(&user_msg_for_agent);
-                    }
-                    if !actions.is_empty() {
+            let app_chunk = app_for_task.clone();
+            let req_chunk = req_id_for_task.clone();
+            let conv_chunk = conv_id_for_task.clone();
+            let result = provider
+                .stream_chat(
+                    current_req,
+                    Box::new(move |delta| {
+                        let _ = app_chunk.emit(
+                            EVENT_AI_CHUNK,
+                            AiChunkEvent {
+                                request_id: req_chunk.clone(),
+                                conversation_id: conv_chunk.clone(),
+                                delta,
+                                done: false,
+                                error: None,
+                            },
+                        );
+                    }),
+                )
+                .await;
+
+            let is_current = state_for_task.active_request_id.read().await.as_deref()
+                == Some(req_id_for_task.as_str());
+            if !is_current {
+                return;
+            }
+
+            let full_text = match result {
+                Ok(t) => {
+                    let _ = state_for_task
+                        .db
+                        .record_usage(&provider_id_for_task, est_input_chars, t.len());
+                    combined_reply.push_str(&t);
+                    t
+                }
+                Err(err) => {
+                    *state_for_task.active_request_id.write().await = None;
+                    let msg = err.to_string();
+                    let _ = app_for_task.emit(
+                        EVENT_AI_CHUNK,
+                        AiChunkEvent {
+                            request_id: req_id_for_task,
+                            conversation_id: conv_id_for_task,
+                            delta: String::new(),
+                            done: true,
+                            error: Some(msg.clone()),
+                        },
+                    );
+                    state_for_task
+                        .set_activity(&app_for_task, Some(OrionStatus::Offline), Some(msg))
+                        .await;
+                    return;
+                }
+            };
+
+            let (said_done, said_continue) = agent::extract_loop_signals(&full_text);
+
+            // Execute actions emitted by Orion (on round 1 skip if already ran_immediate).
+            let mut batch_report: Option<AgentBatchReport> = None;
+            if os_agent_on && agent_mode != AgentMode::Watch && !(round == 1 && ran_immediate) {
+                let mut actions = agent::extract_agent_actions(&full_text);
+                if round == 1 && actions.is_empty() {
+                    actions = agent::infer_direct_actions(&user_msg_for_agent);
+                }
+                if !actions.is_empty() {
+                    batch_report = Some(
                         run_agent_action_batch(
                             app_for_task.clone(),
                             state_for_task.clone(),
@@ -2150,29 +2303,97 @@ async fn send_chat_message(
                             user_msg_for_agent.clone(),
                             actions,
                         )
-                        .await;
-                    }
+                        .await,
+                    );
                 }
+            }
 
-                state_for_task.set_activity(&app_for_task, None, None).await;
+            // Decide whether to loop into the next autonomous visual ReAct round.
+            let should_loop = round < max_rounds
+                && loop_started.elapsed().as_secs() < 60
+                && !state_for_task.emergency_stop.load(Ordering::Relaxed)
+                && match &batch_report {
+                    Some(rep) => {
+                        !rep.stopped
+                            && !rep.waiting_approval
+                            && (said_continue
+                                || rep.any_failed
+                                || (rep.any_observable && !said_done))
+                    }
+                    None => false,
+                };
+
+            if !should_loop {
+                break;
             }
-            Err(err) => {
-                let msg = err.to_string();
-                let _ = app_for_task.emit(
-                    EVENT_AI_CHUNK,
-                    AiChunkEvent {
-                        request_id: req_id_for_task,
-                        conversation_id: conv_id_for_task,
-                        delta: String::new(),
-                        done: true,
-                        error: Some(msg.clone()),
-                    },
-                );
-                state_for_task
-                    .set_activity(&app_for_task, Some(OrionStatus::Offline), Some(msg))
-                    .await;
-            }
+
+            let rep = batch_report.unwrap_or_default();
+            loop_history.push(ChatMessage {
+                role: ChatRole::Assistant,
+                content: full_text,
+            });
+            let results_block = rep.lines.join("\n");
+            let open_wins = tokio::task::spawn_blocking(agent::list_visible_windows_os)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .take(10)
+                .collect::<Vec<_>>()
+                .join(" | ");
+
+            // Capture fresh screen state (honoring Smart Blur / Strict / Off) for visual ReAct verification!
+            let next_screen = if attach_screen_enabled {
+                let cs = custom_sensitive.clone();
+                let bz = blur_zones.clone();
+                tokio::task::spawn_blocking(move || {
+                    capture_clean_frame_now(&cs, effective_privacy_level, &bz).ok()
+                })
+                .await
+                .ok()
+                .flatten()
+                .map(|frame| Attachment {
+                    mime_type: frame.mime_type,
+                    data_base64: BASE64_STANDARD.encode(&frame.bytes),
+                    file_name: Some("screen-context.jpg".to_string()),
+                })
+            } else {
+                None
+            };
+
+            let follow_up_msg = format!(
+                "[Hasil Eksekusi Putaran {round}/{max_rounds}]\n{results_block}\n[Jendela Terbuka] {open_wins}\n\nEvaluasi hasil nyata (dan screenshot terbaru bila ada). Jika ada langkah gagal, koreksi atau jelaskan penyebabnya. Jika tugas butuh aksi lanjutan, kirim `<orion_action>` + `<orion_continue/>`. Jika sudah selesai seluruhnya, rangkum singkat dengan `<orion_done/>`."
+            );
+            round += 1;
+            current_req = ChatRequest {
+                system_prompt: base_system_prompt.clone(),
+                user_message: follow_up_msg,
+                screen_context: next_screen,
+                dropped_files: Vec::new(),
+                history: loop_history.clone(),
+            };
         }
+
+        *state_for_task.active_request_id.write().await = None;
+        if !combined_reply.trim().is_empty() {
+            let _ = state_for_task.db.append_message(
+                &conv_id_for_task,
+                ChatRole::Assistant,
+                &combined_reply,
+                &[],
+                Some(&provider_id_for_task),
+            );
+        }
+        let _ = app_for_task.emit(
+            EVENT_AI_CHUNK,
+            AiChunkEvent {
+                request_id: req_id_for_task,
+                conversation_id: conv_id_for_task,
+                delta: String::new(),
+                done: true,
+                error: None,
+            },
+        );
+        state_for_task.set_activity(&app_for_task, None, None).await;
     });
 
     *state.active_chat_abort.lock().await = Some(handle);

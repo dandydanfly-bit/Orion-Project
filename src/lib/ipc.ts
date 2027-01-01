@@ -104,6 +104,9 @@ export interface OrionPreferences {
   blur_zones?: BlurZone[];
   confirm_dangerous_actions: boolean;
   daily_token_budget: number;
+  full_access_mode: boolean;
+  autonomous_loop_enabled: boolean;
+  max_agent_steps: number;
 }
 
 export interface AppStateSnapshot {
@@ -131,6 +134,9 @@ export interface AppStateSnapshot {
   blur_zones?: BlurZone[];
   confirm_dangerous_actions: boolean;
   daily_token_budget: number;
+  full_access_mode: boolean;
+  autonomous_loop_enabled: boolean;
+  max_agent_steps: number;
 }
 
 export interface CursorAgent {
