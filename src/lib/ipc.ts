@@ -213,6 +213,17 @@ export interface RedactionReport {
   categories: string[];
 }
 
+export interface ScreenPreviewResult {
+  ok: boolean;
+  mime_type?: string | null;
+  data_base64?: string | null;
+  privacy_level: PrivacyLevel;
+  manual_blur_zones: number;
+  auto_password_blurs: number;
+  size_kb: number;
+  message: string;
+}
+
 export interface Attachment {
   mime_type: string;
   data_base64: string;
@@ -403,6 +414,7 @@ export const orionIpc = {
   triggerTestProactiveToast: () => invoke<void>("trigger_test_proactive_toast"),
   previewPiiRedaction: (text: string) =>
     invoke<RedactionReport>("preview_pii_redaction", { text }),
+  previewScreenForAi: () => invoke<ScreenPreviewResult>("preview_screen_for_ai"),
 
   listProviderConfigs: () => invoke<ProviderConfig[]>("list_provider_configs"),
   saveProviderConfig: (config: {

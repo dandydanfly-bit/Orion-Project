@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
     append_sse_bytes, build_http_client, decode_text_attachment, drain_sse_data_lines,
-    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
+    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatResponse, ChatRole,
+    ChunkCallback, ToolCall,
 };
 
 /// Unified adapter for OpenAI, Groq, OpenRouter, DeepSeek, Together, LM Studio, and Ollama (`/v1`).
@@ -60,7 +63,7 @@ impl OpenAiCompatProvider {
         }
     }
 
-    fn build_payload(&self, req: &ChatRequest, text_only: bool) -> Value {
+    fn build_payload(&self, req: &ChatRequest, text_only: bool, include_tools: bool) -> Value {
         let mut messages = Vec::new();
         if !req.system_prompt.trim().is_empty() {
             messages.push(json!({
@@ -117,11 +120,72 @@ impl OpenAiCompatProvider {
             }));
         }
 
-        json!({
+        let mut payload = json!({
             "model": self.model,
             "messages": messages,
             "stream": true
-        })
+        });
+        if include_tools && !req.tools.is_empty() {
+            let tools_json: Vec<Value> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.parameters
+                        }
+                    })
+                })
+                .collect();
+            payload["tools"] = json!(tools_json);
+            payload["tool_choice"] = json!("auto");
+        }
+        payload
+    }
+
+    fn absorb_sse_event(
+        parsed: &Value,
+        full_text: &mut String,
+        on_chunk: &ChunkCallback,
+        tc_acc: &mut BTreeMap<usize, (String, String, String)>,
+    ) {
+        let Some(delta) = parsed
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("delta"))
+        else {
+            return;
+        };
+        if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
+            if !text.is_empty() {
+                full_text.push_str(text);
+                on_chunk(text.to_string());
+            }
+        }
+        if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+            for tc in calls {
+                let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let entry = tc_acc
+                    .entry(idx)
+                    .or_insert_with(|| (format!("oai_call_{}", idx + 1), String::new(), String::new()));
+                if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                    if !id.is_empty() {
+                        entry.0 = id.to_string();
+                    }
+                }
+                if let Some(func) = tc.get("function") {
+                    if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
+                        entry.1.push_str(name);
+                    }
+                    if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                        entry.2.push_str(args);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -153,34 +217,58 @@ impl AiProvider for OpenAiCompatProvider {
         req: ChatRequest,
         on_chunk: ChunkCallback,
     ) -> Result<String, AiError> {
+        Ok(self.stream_chat_turn(req, on_chunk).await?.text)
+    }
+
+    async fn stream_chat_turn(
+        &self,
+        req: ChatRequest,
+        on_chunk: ChunkCallback,
+    ) -> Result<ChatResponse, AiError> {
         let url = format!("{}/chat/completions", self.base_url);
         let has_attachments = req.screen_context.is_some() || !req.dropped_files.is_empty();
-        let payload = self.build_payload(&req, false);
+        let mut text_only = false;
+        let mut include_tools = !req.tools.is_empty();
+        let mut fell_back_text_only = false;
 
         let mut res = self
             .apply_auth(self.client.post(&url))
-            .json(&payload)
+            .json(&self.build_payload(&req, text_only, include_tools))
             .send()
             .await
             .map_err(AiError::from_reqwest)?;
 
-        // Auto-fallback: if a text-only model (e.g. Groq openai/gpt-oss-20b) rejects array
-        // image_url content with HTTP 400, retry with a plain string payload AND surface an
-        // honest warning so the user knows the screenshot was NOT sent to the model.
-        let mut fell_back_text_only = false;
-        if res.status().as_u16() == 400 && has_attachments {
+        // Up to 2 automatic HTTP 400 recoveries:
+        // (a) text-only model rejects image_url -> retry plain string + surface honest note
+        // (b) model does not support native tools -> retry without tools (XML fallback takes over)
+        for _ in 0..2 {
+            if res.status().as_u16() != 400 {
+                break;
+            }
             let err_body = res.text().await.unwrap_or_default();
             let err_lower = err_body.to_ascii_lowercase();
-            if err_lower.contains("must be a string")
-                || err_lower.contains("image_url")
-                || err_lower.contains("vision")
-                || err_lower.contains("multimodal")
-            {
-                let text_payload = self.build_payload(&req, true);
-                fell_back_text_only = req.screen_context.is_some();
+            let image_err = !text_only
+                && has_attachments
+                && (err_lower.contains("must be a string")
+                    || err_lower.contains("image_url")
+                    || err_lower.contains("vision")
+                    || err_lower.contains("multimodal"));
+            let tool_err = include_tools
+                && (err_lower.contains("tool")
+                    || err_lower.contains("function")
+                    || err_lower.contains("tool_choice"));
+
+            if image_err || tool_err {
+                if image_err {
+                    text_only = true;
+                    fell_back_text_only = req.screen_context.is_some();
+                }
+                if tool_err {
+                    include_tools = false;
+                }
                 res = self
                     .apply_auth(self.client.post(&url))
-                    .json(&text_payload)
+                    .json(&self.build_payload(&req, text_only, include_tools))
                     .send()
                     .await
                     .map_err(AiError::from_reqwest)?;
@@ -198,6 +286,7 @@ impl AiProvider for OpenAiCompatProvider {
         let mut stream = res.bytes_stream();
         let mut buffer: Vec<u8> = Vec::new();
         let mut full_text = String::new();
+        let mut tc_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
 
         if fell_back_text_only {
             let notice = format!(
@@ -214,21 +303,10 @@ impl AiProvider for OpenAiCompatProvider {
 
             for data in drain_sse_data_lines(&mut buffer) {
                 if data == "[DONE]" {
-                    return Ok(full_text);
+                    break;
                 }
                 if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
-                    if let Some(delta) = parsed
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|c| c.get("delta"))
-                        .and_then(|d| d.get("content"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if !delta.is_empty() {
-                            full_text.push_str(delta);
-                            on_chunk(delta.to_string());
-                        }
-                    }
+                    Self::absorb_sse_event(&parsed, &mut full_text, &on_chunk, &mut tc_acc);
                 }
             }
         }
@@ -236,22 +314,27 @@ impl AiProvider for OpenAiCompatProvider {
         if let Some(data) = flush_sse_buffer(&mut buffer) {
             if data != "[DONE]" {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
-                    if let Some(delta) = parsed
-                        .get("choices")
-                        .and_then(|c| c.get(0))
-                        .and_then(|c| c.get("delta"))
-                        .and_then(|d| d.get("content"))
-                        .and_then(|v| v.as_str())
-                    {
-                        if !delta.is_empty() {
-                            full_text.push_str(delta);
-                            on_chunk(delta.to_string());
-                        }
-                    }
+                    Self::absorb_sse_event(&parsed, &mut full_text, &on_chunk, &mut tc_acc);
                 }
             }
         }
 
-        Ok(full_text)
+        let tool_calls: Vec<ToolCall> = tc_acc
+            .into_values()
+            .filter(|(_, name, _)| !name.trim().is_empty())
+            .map(|(id, name, args_str)| {
+                let arguments = serde_json::from_str::<Value>(&args_str).unwrap_or_else(|_| json!({}));
+                ToolCall {
+                    id,
+                    name: name.trim().to_string(),
+                    arguments,
+                }
+            })
+            .collect();
+
+        Ok(ChatResponse {
+            text: full_text,
+            tool_calls,
+        })
     }
 }

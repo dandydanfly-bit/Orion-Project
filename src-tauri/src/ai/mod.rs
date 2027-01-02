@@ -42,6 +42,26 @@ pub struct ChatMessage {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChatResponse {
+    pub text: String,
+    pub tool_calls: Vec<ToolCall>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub system_prompt: String,
@@ -49,6 +69,7 @@ pub struct ChatRequest {
     pub screen_context: Option<Attachment>,
     pub dropped_files: Vec<Attachment>,
     pub history: Vec<ChatMessage>,
+    pub tools: Vec<ToolDefinition>,
 }
 
 #[derive(Debug, Error)]
@@ -104,6 +125,20 @@ pub trait AiProvider: Send + Sync {
         req: ChatRequest,
         on_chunk: ChunkCallback,
     ) -> Result<String, AiError>;
+
+    /// Full turn with native Function Calling / Tool Use support.
+    /// Providers with native tool calling override this to return both streamed text and structured tool calls.
+    async fn stream_chat_turn(
+        &self,
+        req: ChatRequest,
+        on_chunk: ChunkCallback,
+    ) -> Result<ChatResponse, AiError> {
+        let text = self.stream_chat(req, on_chunk).await?;
+        Ok(ChatResponse {
+            text,
+            tool_calls: Vec::new(),
+        })
+    }
 }
 
 /// Validates and sanitizes a `ProviderConfig` before persisting or activating it.
@@ -460,6 +495,7 @@ mod tests {
                     screen_context: None,
                     dropped_files: Vec::new(),
                     history: Vec::new(),
+                    tools: Vec::new(),
                 },
                 Box::new(move |d| chunks_c.lock().unwrap().push(d)),
             )
@@ -478,7 +514,7 @@ mod tests {
 
         let gem_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini OK\"}]}}]}\n\n".to_string();
         let gem_base = spawn_one_shot_http("200 OK", "text/event-stream", gem_sse);
-        let gem = GeminiProvider::new("gem".into(), gem_base, "gemini-2.5-flash".into(), "k".into());
+        let gem = GeminiProvider::new("gem".into(), gem_base, "gemini-3.8-flash".into(), "k".into());
         let g_out = gem
             .stream_chat(
                 ChatRequest {
@@ -487,6 +523,7 @@ mod tests {
                     screen_context: None,
                     dropped_files: Vec::new(),
                     history: Vec::new(),
+                    tools: Vec::new(),
                 },
                 Box::new(|_| {}),
             )
@@ -505,12 +542,109 @@ mod tests {
                     screen_context: None,
                     dropped_files: Vec::new(),
                     history: Vec::new(),
+                    tools: Vec::new(),
                 },
                 Box::new(|_| {}),
             )
             .await
             .expect("anthropic stream ok");
         assert_eq!(a_out, "Claude OK");
+    }
+
+    #[tokio::test]
+    async fn integration_native_tool_calling_across_gemini_openai_and_anthropic() {
+        use super::{
+            anthropic::AnthropicProvider, gemini::GeminiProvider,
+            openai_compat::OpenAiCompatProvider, AiProvider, ChatRequest, ToolDefinition,
+        };
+        use serde_json::json;
+
+        let sample_tools = vec![ToolDefinition {
+            name: "get_weather".into(),
+            description: "Get city weather".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "city": { "type": "string" } },
+                "required": ["city"]
+            }),
+        }];
+
+        // 1. Gemini native functionCall in SSE stream
+        let gem_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Cek cuaca...\"},{\"functionCall\":{\"name\":\"get_weather\",\"args\":{\"city\":\"Bandung\"}}}]}}]}\n\n".to_string();
+        let gem_base = spawn_one_shot_http("200 OK", "text/event-stream", gem_sse);
+        let gem = GeminiProvider::new("gem".into(), gem_base, "gemini-3.8-flash".into(), "k".into());
+        let g_resp = gem
+            .stream_chat_turn(
+                ChatRequest {
+                    system_prompt: String::new(),
+                    user_message: "cuaca bandung".into(),
+                    screen_context: None,
+                    dropped_files: Vec::new(),
+                    history: Vec::new(),
+                    tools: sample_tools.clone(),
+                },
+                Box::new(|_| {}),
+            )
+            .await
+            .expect("gemini tool turn ok");
+        assert_eq!(g_resp.text, "Cek cuaca...");
+        assert_eq!(g_resp.tool_calls.len(), 1);
+        assert_eq!(g_resp.tool_calls[0].name, "get_weather");
+        assert_eq!(g_resp.tool_calls[0].arguments["city"], "Bandung");
+
+        // 2. OpenAI-compat fragmented streaming tool_calls deltas
+        let oai_sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Jakarta\\\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        )
+        .to_string();
+        let oai_base = spawn_one_shot_http("200 OK", "text/event-stream", oai_sse);
+        let oai = OpenAiCompatProvider::new("oai".into(), oai_base, "gpt-4o-mini".into(), Some("k".into()));
+        let o_resp = oai
+            .stream_chat_turn(
+                ChatRequest {
+                    system_prompt: String::new(),
+                    user_message: "cuaca jakarta".into(),
+                    screen_context: None,
+                    dropped_files: Vec::new(),
+                    history: Vec::new(),
+                    tools: sample_tools.clone(),
+                },
+                Box::new(|_| {}),
+            )
+            .await
+            .expect("openai tool turn ok");
+        assert_eq!(o_resp.tool_calls.len(), 1);
+        assert_eq!(o_resp.tool_calls[0].name, "get_weather");
+        assert_eq!(o_resp.tool_calls[0].arguments["city"], "Jakarta");
+
+        // 3. Anthropic native tool_use + input_json_delta stream
+        let ant_sse = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\\\"Surabaya\\\"}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+        )
+        .to_string();
+        let ant_base = spawn_one_shot_http("200 OK", "text/event-stream", ant_sse);
+        let ant = AnthropicProvider::new("ant".into(), ant_base, "claude-sonnet-4-5".into(), "k".into());
+        let a_resp = ant
+            .stream_chat_turn(
+                ChatRequest {
+                    system_prompt: String::new(),
+                    user_message: "cuaca surabaya".into(),
+                    screen_context: None,
+                    dropped_files: Vec::new(),
+                    history: Vec::new(),
+                    tools: sample_tools,
+                },
+                Box::new(|_| {}),
+            )
+            .await
+            .expect("anthropic tool turn ok");
+        assert_eq!(a_resp.tool_calls.len(), 1);
+        assert_eq!(a_resp.tool_calls[0].name, "get_weather");
+        assert_eq!(a_resp.tool_calls[0].arguments["city"], "Surabaya");
     }
 
     #[tokio::test]

@@ -121,8 +121,15 @@ export function PillApp() {
     let unlistenConfirm: (() => void) | undefined;
 
     void onAiChunk((chunk) => {
-      if (activeReqRef.current && chunk.request_id !== activeReqRef.current) {
+      if (
+        activeReqRef.current &&
+        activeReqRef.current !== "pending" &&
+        chunk.request_id !== activeReqRef.current
+      ) {
         return;
+      }
+      if (activeReqRef.current === "pending") {
+        activeReqRef.current = chunk.request_id;
       }
       if (chunk.error) {
         setError(chunk.error);
@@ -389,7 +396,9 @@ export function PillApp() {
     setError(null);
     setAgentActions([]);
     setAgentPlan(null);
+    setPendingConfirm(null);
     setCopiedLast(false);
+    activeReqRef.current = "pending";
     streamingBufferRef.current = "";
     setStreamingText("");
     setStreaming(true);
@@ -409,6 +418,7 @@ export function PillApp() {
         setAttachments([]);
       }
     } catch (err) {
+      activeReqRef.current = null;
       setError(typeof err === "string" ? err : "Gagal mengirim pesan.");
       setStreaming(false);
     }
@@ -431,6 +441,7 @@ export function PillApp() {
     streamingBufferRef.current = "";
     setStreamingText("");
     setStreaming(false);
+    setPendingConfirm(null);
     await orionIpc.cancelActiveChat();
   }
 
@@ -495,7 +506,9 @@ export function PillApp() {
   const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant")?.content;
 
   async function handleCopyLast() {
-    const text = streamingText || lastAssistant;
+    const raw = streamingText || lastAssistant;
+    if (!raw) return;
+    const text = stripOrionActions(raw);
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
@@ -512,7 +525,9 @@ export function PillApp() {
       setSpeaking(false);
       return;
     }
-    const text = streamingText || lastAssistant;
+    const raw = streamingText || lastAssistant;
+    if (!raw) return;
+    const text = stripOrionActions(raw);
     if (!text) return;
     setSpeaking(true);
     const ok = speakText(text, () => setSpeaking(false));
@@ -530,6 +545,8 @@ export function PillApp() {
     setStreamingText("");
     setError(null);
     setAgentActions([]);
+    setAgentPlan(null);
+    setPendingConfirm(null);
     setAttachments([]);
     setHistoryOpen(false);
     setStreaming(false);

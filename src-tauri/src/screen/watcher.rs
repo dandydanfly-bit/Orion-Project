@@ -147,12 +147,24 @@ pub fn apply_local_blur_zones(rgba: &mut RgbaImage, zones: &[BlurZone]) {
     }
 }
 
-/// Performs an immediate one-shot RAM capture honoring 3-level Auto-Privacy Guard & Smart Blur.
+/// Performs an immediate one-shot RAM capture honoring 3-level Auto-Privacy Guard & Smart Blur
+/// (including real Windows UIA automatic password-box blurring in `SmartBlur` mode).
 pub fn capture_clean_frame_now(
     custom_sensitive_apps: &[String],
     privacy_level: PrivacyLevel,
     blur_zones: &[BlurZone],
 ) -> Result<ScreenFrame, String> {
+    capture_clean_frame_with_stats(custom_sensitive_apps, privacy_level, blur_zones)
+        .map(|(frame, _, _)| frame)
+}
+
+/// Same pipeline as `capture_clean_frame_now`, plus counts of manual zones & auto-detected
+/// password fields blurred locally — powers the real "Lihat yang akan dikirim ke AI" preview.
+pub fn capture_clean_frame_with_stats(
+    custom_sensitive_apps: &[String],
+    privacy_level: PrivacyLevel,
+    blur_zones: &[BlurZone],
+) -> Result<(ScreenFrame, usize, usize), String> {
     if privacy_level == PrivacyLevel::Strict {
         if let Some(win) = current_active_window() {
             let verdict = evaluate_window_privacy(&win, custom_sensitive_apps);
@@ -165,15 +177,26 @@ pub fn capture_clean_frame_now(
     }
 
     let mut rgba = capture_primary_rgba()?;
+    let mut manual_count = 0usize;
+    let mut auto_pw_count = 0usize;
     if privacy_level == PrivacyLevel::SmartBlur {
-        apply_local_blur_zones(&mut rgba, blur_zones);
+        let mut all_zones: Vec<BlurZone> = blur_zones.to_vec();
+        manual_count = all_zones.len();
+        let pw_zones = crate::agent::uia::detect_password_field_rects_os(rgba.width(), rgba.height());
+        auto_pw_count = pw_zones.len();
+        all_zones.extend(pw_zones);
+        apply_local_blur_zones(&mut rgba, &all_zones);
     }
     let bytes = downscale_and_encode_jpeg(&rgba)?;
-    Ok(ScreenFrame {
-        mime_type: "image/jpeg".to_string(),
-        bytes,
-        captured_at_unix: CoreState::now_unix(),
-    })
+    Ok((
+        ScreenFrame {
+            mime_type: "image/jpeg".to_string(),
+            bytes,
+            captured_at_unix: CoreState::now_unix(),
+        },
+        manual_count,
+        auto_pw_count,
+    ))
 }
 
 /// Background Smart Screen Awareness loop (`xcap` + pixel diff + smart debounce).

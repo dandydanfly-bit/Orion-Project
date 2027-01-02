@@ -342,8 +342,8 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             label: "Google Gemini".to_string(),
             kind: ProviderKind::Gemini,
             base_url: "https://generativelanguage.googleapis.com/v1beta".to_string(),
-            model: "gemini-2.5-flash".to_string(),
-            fast_model: Some("gemini-2.5-flash".to_string()),
+            model: "gemini-3.8-flash".to_string(),
+            fast_model: Some("gemini-3.5-flash-lite".to_string()),
         },
         ProviderConfig {
             id: "openai".to_string(),

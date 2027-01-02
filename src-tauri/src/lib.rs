@@ -33,7 +33,9 @@ use crate::ai::{
 use crate::audio::{spawn_continuous_voice_loop, transcribe_audio};
 use crate::privacy::{redact_pii, RedactionReport};
 use crate::proactive::{spawn_proactive_and_recovery_loop, ProactiveOfferEvent, EVENT_PROACTIVE_OFFER};
-use crate::screen::{capture_clean_frame_now, spawn_screen_watcher};
+use crate::screen::{
+    capture_clean_frame_now, capture_clean_frame_with_stats, spawn_screen_watcher,
+};
 use crate::state::{
     AgentMode, AppState, AppStateSnapshot, CoreState, CursorAgent, CursorMode, CursorUpdateEvent,
     DotPosition, OrionPreferences, OrionStatus, PrivacyLevel, ProviderConfig, ProviderConfigView,
@@ -82,6 +84,18 @@ async fn build_snapshot(state: &AppState) -> AppStateSnapshot {
 }
 
 fn ensure_default_providers_present(cfg: &mut PersistedConfig) {
+    // Auto-migrate retired provider models so existing user configs never hit HTTP 404 on startup.
+    for p in &mut cfg.providers {
+        if p.id == "gemini" && p.model.eq_ignore_ascii_case("gemini-2.5-flash") {
+            p.model = "gemini-3.8-flash".to_string();
+            if p.fast_model.as_deref() == Some("gemini-2.5-flash") || p.fast_model.is_none() {
+                p.fast_model = Some("gemini-3.5-flash-lite".to_string());
+            }
+        }
+        if p.id == "groq" && p.model.eq_ignore_ascii_case("llama-3.3-70b-versatile") {
+            p.model = "openai/gpt-oss-20b".to_string();
+        }
+    }
     for def in crate::state::default_providers() {
         if !cfg.providers.iter().any(|p| p.id == def.id) {
             cfg.providers.push(def);
@@ -199,6 +213,10 @@ fn toggle_pill_internal(app: &AppHandle) {
 }
 
 fn open_settings_internal(app: &AppHandle) {
+    // Hide the always-on-top Pill cleanly when Settings opens so it never overlaps/clips Settings.
+    if let Some(pill) = app.get_webview_window(PILL_WINDOW) {
+        let _ = pill.hide();
+    }
     if let Some(existing) = app.get_webview_window(SETTINGS_WINDOW) {
         let _ = existing.show();
         let _ = existing.set_focus();
@@ -492,7 +510,8 @@ async fn run_agent_action_batch(
             report
                 .lines
                 .push(format!("[{}/{}] ⏳ {label}: menunggu konfirmasi pengguna", idx + 1, total));
-            continue;
+            // Pause remaining dependent steps until the user approves/rejects this dangerous action.
+            break;
         }
 
         // Fase 1: Hard Anti-Input-Collision in Assist mode — wait until user stops typing/moving mouse (>= 3s).
@@ -887,6 +906,80 @@ async fn execute_agent_action(
     };
     let _ = app.emit(agent::EVENT_AGENT_ACTION, &ev);
     Ok(ev)
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ScreenPreviewResult {
+    ok: bool,
+    mime_type: Option<String>,
+    data_base64: Option<String>,
+    privacy_level: PrivacyLevel,
+    manual_blur_zones: usize,
+    auto_password_blurs: usize,
+    size_kb: usize,
+    message: String,
+}
+
+#[tauri::command]
+async fn preview_screen_for_ai(state: State<'_, AppState>) -> Result<ScreenPreviewResult, String> {
+    let (privacy_on, privacy_level, blur_zones, allow_once, custom_sensitive) = {
+        let guard = state.inner.read().await;
+        (
+            guard.preferences.auto_privacy_protect,
+            guard.preferences.privacy_level,
+            guard.preferences.blur_zones.clone(),
+            guard.is_allow_once_active(),
+            guard.preferences.sensitive_apps.clone(),
+        )
+    };
+    let effective_level = if !privacy_on || allow_once {
+        PrivacyLevel::Off
+    } else {
+        privacy_level
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        capture_clean_frame_with_stats(&custom_sensitive, effective_level, &blur_zones)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match res {
+        Ok((frame, manual_zones, auto_pw)) => {
+            let size_kb = (frame.bytes.len() / 1024).max(1);
+            let data_base64 = BASE64_STANDARD.encode(&frame.bytes);
+            let msg = match effective_level {
+                PrivacyLevel::SmartBlur => format!(
+                    "Smart Blur aktif: {manual_zones} zona manual + {auto_pw} field password diblur lokal ({size_kb} KB)."
+                ),
+                PrivacyLevel::Strict => format!(
+                    "Strict aktif: jendela aman, siap dikirim ({size_kb} KB)."
+                ),
+                PrivacyLevel::Off => format!(
+                    "Privasi OFF: layar akan dikirim apa adanya tanpa sensor ({size_kb} KB)."
+                ),
+            };
+            Ok(ScreenPreviewResult {
+                ok: true,
+                mime_type: Some(frame.mime_type),
+                data_base64: Some(data_base64),
+                privacy_level: effective_level,
+                manual_blur_zones: manual_zones,
+                auto_password_blurs: auto_pw,
+                size_kb,
+                message: msg,
+            })
+        }
+        Err(reason) => Ok(ScreenPreviewResult {
+            ok: false,
+            mime_type: None,
+            data_base64: None,
+            privacy_level: effective_level,
+            manual_blur_zones: 0,
+            auto_password_blurs: 0,
+            size_kb: 0,
+            message: format!("Capture diblokir (tidak ada gambar yang dikirim ke AI): {reason}"),
+        }),
+    }
 }
 
 #[tauri::command]
@@ -1952,30 +2045,9 @@ async fn send_chat_message(
         })
         .collect();
 
-    // Detect direct OS actions immediately so Orion executes them at t=0 (zero 20s LLM wait!)
-    // and skips heavy screenshot uploads when the user only issued a direct desktop command.
-    let immediate_actions = if os_agent_on {
-        agent::infer_direct_actions(&payload.user_message)
-    } else {
-        Vec::new()
-    };
-    let lower_user = payload.user_message.to_ascii_lowercase();
-    let explicitly_asks_screen = lower_user.contains("layar")
-        || lower_user.contains("screen")
-        || lower_user.contains("lihat")
-        || lower_user.contains("tampilan")
-        || lower_user.contains("gambar")
-        || lower_user.contains("beranda")
-        || lower_user.contains("tombol")
-        || lower_user.contains("pojok")
-        || lower_user.contains("menu")
-        || lower_user.contains("klik");
-
-    // Auto-attach latest RAM screen frame when user toggles Eye ON and privacy permits.
+    // Attach live RAM screen frame when user toggles Eye ON and privacy permits.
     let mut screen_context: Option<Attachment> = None;
-    let should_attach_screen = payload.attach_screen_context.unwrap_or(false)
-        && screen_on
-        && (immediate_actions.is_empty() || explicitly_asks_screen);
+    let should_attach_screen = payload.attach_screen_context.unwrap_or(false) && screen_on;
     let frame_opt = if should_attach_screen {
         let effective_level = if !privacy_on || allow_once {
             PrivacyLevel::Off
@@ -2065,36 +2137,6 @@ async fn send_chat_message(
     let user_msg_for_agent = outbound_message.clone();
     let app_for_task = app.clone();
     let state_for_task = state.inner().clone();
-    let ran_immediate = !immediate_actions.is_empty();
-    let immediate_is_observable = immediate_actions.iter().any(|a| a.returns_observable_data());
-    let mut immediate_data_block: Option<String> = None;
-
-    // For real-time observable tools (weather, FX, crypto, news, CPU/RAM, clipboard, find files),
-    // execute & await immediately so the real live output is injected right into Round 1!
-    // For pure desktop launchers (Chrome, YouTube, media keys, wallpaper), keep instant parallel t=0!
-    if ran_immediate && agent_mode != AgentMode::Watch {
-        if immediate_is_observable {
-            let rep = run_agent_action_batch(
-                app.clone(),
-                state.inner().clone(),
-                request_id.clone(),
-                user_msg_for_agent.clone(),
-                immediate_actions,
-            )
-            .await;
-            if !rep.lines.is_empty() {
-                immediate_data_block = Some(rep.lines.join("\n"));
-            }
-        } else {
-            let app_imm = app.clone();
-            let state_imm = state.inner().clone();
-            let req_imm = request_id.clone();
-            let cmd_imm = user_msg_for_agent.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = run_agent_action_batch(app_imm, state_imm, req_imm, cmd_imm, immediate_actions).await;
-            });
-        }
-    }
 
     let mut system_prompt = payload
         .system_prompt
@@ -2134,7 +2176,7 @@ async fn send_chat_message(
             system_prompt.push_str(&format!("\n[User Memory]\n{mem_lines}"));
         }
     }
-    if os_agent_on && agent_mode != AgentMode::Watch {
+    let active_tools = if os_agent_on && agent_mode != AgentMode::Watch {
         system_prompt.push_str(agent::AGENT_SYSTEM_INSTRUCTIONS);
         if full_access_mode {
             system_prompt.push_str("\n[Mode Akses Penuh Pribadi: AKTIF — akses file/script sistem non-destruktif dibuka sesuai izin pengguna.]");
@@ -2145,23 +2187,20 @@ async fn send_chat_message(
                 system_prompt.push_str(&format!("\n[Open Windows] {sample}"));
             }
         }
-    }
-
-    let initial_user_msg = match immediate_data_block {
-        Some(data) => format!(
-            "{outbound_message}\n\n[Data Real-Time Terkini — Jawab berdasarkan data nyata ini tanpa mengarang]\n{data}"
-        ),
-        None => outbound_message,
+        agent::agent_tool_definitions()
+    } else {
+        Vec::new()
     };
 
     let base_system_prompt = system_prompt.clone();
     let base_history = outbound_history.clone();
     let chat_req = ChatRequest {
         system_prompt,
-        user_message: initial_user_msg.clone(),
+        user_message: outbound_message,
         screen_context,
         dropped_files: outbound_files,
         history: outbound_history,
+        tools: active_tools.clone(),
     };
 
     state
@@ -2215,15 +2254,15 @@ async fn send_chat_message(
                 + current_req.system_prompt.len()
                 + current_req.history.iter().map(|m| m.content.len()).sum::<usize>();
 
-            if round > 1 {
-                let header = format!("\n\n---\n**Putaran {round}/{max_rounds}:** ");
-                combined_reply.push_str(&header);
+            if round > 1 && !combined_reply.trim().is_empty() {
+                let sep = "\n\n";
+                combined_reply.push_str(sep);
                 let _ = app_for_task.emit(
                     EVENT_AI_CHUNK,
                     AiChunkEvent {
                         request_id: req_id_for_task.clone(),
                         conversation_id: conv_id_for_task.clone(),
-                        delta: header,
+                        delta: sep.to_string(),
                         done: false,
                         error: None,
                     },
@@ -2234,7 +2273,7 @@ async fn send_chat_message(
             let req_chunk = req_id_for_task.clone();
             let conv_chunk = conv_id_for_task.clone();
             let result = provider
-                .stream_chat(
+                .stream_chat_turn(
                     current_req,
                     Box::new(move |delta| {
                         let _ = app_chunk.emit(
@@ -2257,13 +2296,15 @@ async fn send_chat_message(
                 return;
             }
 
-            let full_text = match result {
-                Ok(t) => {
-                    let _ = state_for_task
-                        .db
-                        .record_usage(&provider_id_for_task, est_input_chars, t.len());
-                    combined_reply.push_str(&t);
-                    t
+            let turn_resp = match result {
+                Ok(resp) => {
+                    let _ = state_for_task.db.record_usage(
+                        &provider_id_for_task,
+                        est_input_chars,
+                        resp.text.len() + resp.tool_calls.len() * 64,
+                    );
+                    combined_reply.push_str(&resp.text);
+                    resp
                 }
                 Err(err) => {
                     *state_for_task.active_request_id.write().await = None;
@@ -2285,12 +2326,18 @@ async fn send_chat_message(
                 }
             };
 
-            let (said_done, said_continue) = agent::extract_loop_signals(&full_text);
+            let (said_done, said_continue) = agent::extract_loop_signals(&turn_resp.text);
+            let used_native_tools = !turn_resp.tool_calls.is_empty();
 
-            // Execute actions emitted by Orion (on round 1 skip if already ran_immediate).
+            // Priority 1: Native Function Calling (`turn_resp.tool_calls`)
+            // Priority 2: Legacy XML `<orion_action>` (for local models without native tools)
+            // Priority 3: Strict anti-hijack direct fallback ONLY on round 1 if model emitted nothing actionable
             let mut batch_report: Option<AgentBatchReport> = None;
-            if os_agent_on && agent_mode != AgentMode::Watch && !(round == 1 && ran_immediate) {
-                let mut actions = agent::extract_agent_actions(&full_text);
+            if os_agent_on && agent_mode != AgentMode::Watch {
+                let mut actions = agent::tool_calls_to_actions(&turn_resp.tool_calls);
+                if actions.is_empty() {
+                    actions = agent::extract_agent_actions(&turn_resp.text);
+                }
                 if round == 1 && actions.is_empty() {
                     actions = agent::infer_direct_actions(&user_msg_for_agent);
                 }
@@ -2308,7 +2355,7 @@ async fn send_chat_message(
                 }
             }
 
-            // Decide whether to loop into the next autonomous visual ReAct round.
+            // Decide whether to continue into the next visual ReAct round.
             let should_loop = round < max_rounds
                 && loop_started.elapsed().as_secs() < 60
                 && !state_for_task.emergency_stop.load(Ordering::Relaxed)
@@ -2316,7 +2363,11 @@ async fn send_chat_message(
                     Some(rep) => {
                         !rep.stopped
                             && !rep.waiting_approval
-                            && (said_continue
+                            && ((used_native_tools
+                                && (turn_resp.text.trim().is_empty()
+                                    || rep.any_observable
+                                    || rep.any_failed))
+                                || said_continue
                                 || rep.any_failed
                                 || (rep.any_observable && !said_done))
                     }
@@ -2328,9 +2379,19 @@ async fn send_chat_message(
             }
 
             let rep = batch_report.unwrap_or_default();
+            let assistant_turn_summary = if turn_resp.text.trim().is_empty() {
+                let names: Vec<String> = turn_resp
+                    .tool_calls
+                    .iter()
+                    .map(|c| format!("{}({})", c.name, c.arguments))
+                    .collect();
+                format!("[Tool calls dijalankan: {}]", names.join(", "))
+            } else {
+                turn_resp.text
+            };
             loop_history.push(ChatMessage {
                 role: ChatRole::Assistant,
-                content: full_text,
+                content: assistant_turn_summary,
             });
             let results_block = rep.lines.join("\n");
             let open_wins = tokio::task::spawn_blocking(agent::list_visible_windows_os)
@@ -2361,7 +2422,7 @@ async fn send_chat_message(
             };
 
             let follow_up_msg = format!(
-                "[Hasil Eksekusi Putaran {round}/{max_rounds}]\n{results_block}\n[Jendela Terbuka] {open_wins}\n\nEvaluasi hasil nyata (dan screenshot terbaru bila ada). Jika ada langkah gagal, koreksi atau jelaskan penyebabnya. Jika tugas butuh aksi lanjutan, kirim `<orion_action>` + `<orion_continue/>`. Jika sudah selesai seluruhnya, rangkum singkat dengan `<orion_done/>`."
+                "[Hasil Tool Putaran {round}/{max_rounds}]\n{results_block}\n[Jendela Terbuka] {open_wins}\n\nGunakan hasil nyata di atas (dan screenshot terbaru bila ada). Jika tugas masih butuh langkah lanjutan atau perbaikan error, panggil tool berikutnya sekarang. Jika seluruh tugas sudah selesai, jawab ringkas & jelas kepada pengguna tanpa memanggil tool lagi."
             );
             round += 1;
             current_req = ChatRequest {
@@ -2370,6 +2431,7 @@ async fn send_chat_message(
                 screen_context: next_screen,
                 dropped_files: Vec::new(),
                 history: loop_history.clone(),
+                tools: active_tools.clone(),
             };
         }
 
@@ -2870,6 +2932,7 @@ pub fn run() {
             accept_proactive_offer,
             trigger_test_proactive_toast,
             preview_pii_redaction,
+            preview_screen_for_ai,
             list_provider_configs,
             save_provider_config,
             delete_provider_config,

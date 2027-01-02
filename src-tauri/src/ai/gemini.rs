@@ -4,7 +4,8 @@ use serde_json::{json, Value};
 
 use super::{
     append_sse_bytes, build_http_client, decode_text_attachment, drain_sse_data_lines,
-    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
+    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatResponse, ChatRole,
+    ChunkCallback, ToolCall,
 };
 
 pub struct GeminiProvider {
@@ -38,7 +39,7 @@ impl GeminiProvider {
         })
     }
 
-    fn build_payload(&self, req: &ChatRequest) -> Value {
+    fn build_payload(&self, req: &ChatRequest, include_tools: bool) -> Value {
         let mut contents: Vec<Value> = req
             .history
             .iter()
@@ -79,10 +80,28 @@ impl GeminiProvider {
             });
         }
 
+        if include_tools && !req.tools.is_empty() {
+            let decls: Vec<Value> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters
+                    })
+                })
+                .collect();
+            body["tools"] = json!([{ "function_declarations": decls }]);
+            body["tool_config"] = json!({
+                "function_calling_config": { "mode": "AUTO" }
+            });
+        }
+
         body
     }
 
-    fn extract_delta(json_val: &Value) -> Option<String> {
+    fn extract_parts(json_val: &Value, tool_calls: &mut Vec<ToolCall>, call_seq: &mut usize) -> Option<String> {
         let parts = json_val
             .get("candidates")?
             .get(0)?
@@ -92,8 +111,28 @@ impl GeminiProvider {
 
         let mut out = String::new();
         for part in parts {
+            // Skip internal thinking tokens (`thought: true`) so user sees clean answers.
+            if part.get("thought").and_then(|v| v.as_bool()).unwrap_or(false) {
+                continue;
+            }
             if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
                 out.push_str(text);
+            }
+            if let Some(fc) = part.get("functionCall").or_else(|| part.get("function_call")) {
+                if let Some(name) = fc.get("name").and_then(|v| v.as_str()) {
+                    *call_seq += 1;
+                    let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                    let id = fc
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("gem_call_{}", *call_seq));
+                    tool_calls.push(ToolCall {
+                        id,
+                        name: name.to_string(),
+                        arguments: args,
+                    });
+                }
             }
         }
         if out.is_empty() {
@@ -134,13 +173,22 @@ impl AiProvider for GeminiProvider {
         req: ChatRequest,
         on_chunk: ChunkCallback,
     ) -> Result<String, AiError> {
+        Ok(self.stream_chat_turn(req, on_chunk).await?.text)
+    }
+
+    async fn stream_chat_turn(
+        &self,
+        req: ChatRequest,
+        on_chunk: ChunkCallback,
+    ) -> Result<ChatResponse, AiError> {
         let url = format!(
             "{}/models/{}:streamGenerateContent?alt=sse",
             self.base_url, self.model
         );
-        let payload = self.build_payload(&req);
+        let has_tools = !req.tools.is_empty();
+        let payload = self.build_payload(&req, has_tools);
 
-        let res = self
+        let mut res = self
             .client
             .post(&url)
             .header("x-goog-api-key", &self.api_key)
@@ -148,6 +196,25 @@ impl AiProvider for GeminiProvider {
             .send()
             .await
             .map_err(AiError::from_reqwest)?;
+
+        // Graceful fallback if a specific Gemini model rejects function_declarations with HTTP 400.
+        if res.status().as_u16() == 400 && has_tools {
+            let err_body = res.text().await.unwrap_or_default();
+            let lower = err_body.to_ascii_lowercase();
+            if lower.contains("function") || lower.contains("tool") || lower.contains("schema") {
+                let fallback_payload = self.build_payload(&req, false);
+                res = self
+                    .client
+                    .post(&url)
+                    .header("x-goog-api-key", &self.api_key)
+                    .json(&fallback_payload)
+                    .send()
+                    .await
+                    .map_err(AiError::from_reqwest)?;
+            } else {
+                return Err(AiError::from_status(reqwest::StatusCode::BAD_REQUEST, err_body));
+            }
+        }
 
         if !res.status().is_success() {
             let status = res.status();
@@ -158,6 +225,8 @@ impl AiProvider for GeminiProvider {
         let mut stream = res.bytes_stream();
         let mut buffer: Vec<u8> = Vec::new();
         let mut full_text = String::new();
+        let mut tool_calls: Vec<ToolCall> = Vec::new();
+        let mut call_seq = 0usize;
 
         while let Some(item) = stream.next().await {
             let bytes = item.map_err(AiError::from_reqwest)?;
@@ -168,7 +237,8 @@ impl AiProvider for GeminiProvider {
                     continue;
                 }
                 if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
-                    if let Some(delta) = Self::extract_delta(&parsed) {
+                    if let Some(delta) = Self::extract_parts(&parsed, &mut tool_calls, &mut call_seq)
+                    {
                         full_text.push_str(&delta);
                         on_chunk(delta);
                     }
@@ -179,7 +249,8 @@ impl AiProvider for GeminiProvider {
         if let Some(data) = flush_sse_buffer(&mut buffer) {
             if data != "[DONE]" {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
-                    if let Some(delta) = Self::extract_delta(&parsed) {
+                    if let Some(delta) = Self::extract_parts(&parsed, &mut tool_calls, &mut call_seq)
+                    {
                         full_text.push_str(&delta);
                         on_chunk(delta);
                     }
@@ -187,6 +258,9 @@ impl AiProvider for GeminiProvider {
             }
         }
 
-        Ok(full_text)
+        Ok(ChatResponse {
+            text: full_text,
+            tool_calls,
+        })
     }
 }

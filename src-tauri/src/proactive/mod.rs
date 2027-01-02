@@ -163,6 +163,7 @@ async fn refine_offer_with_fast_model(
         screen_context: None,
         dropped_files: Vec::new(),
         history: Vec::new(),
+        tools: Vec::new(),
     };
 
     let call = provider.stream_chat(req, Box::new(|_| {}));

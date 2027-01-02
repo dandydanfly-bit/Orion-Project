@@ -423,10 +423,16 @@ pub async fn transcribe_audio(
 
     match provider_cfg.kind {
         ProviderKind::Gemini => {
+            // Auto-avoid retired gemini-2.5-flash if still present in an old config.
+            let stt_model = if provider_cfg.model.eq_ignore_ascii_case("gemini-2.5-flash") {
+                "gemini-3.5-flash-lite"
+            } else {
+                provider_cfg.model.as_str()
+            };
             let url = format!(
                 "{}/models/{}:generateContent",
                 provider_cfg.base_url.trim_end_matches('/'),
-                provider_cfg.model
+                stt_model
             );
             let b64 = BASE64_STANDARD.encode(&audio.wav_bytes);
             let payload = json!({
@@ -734,12 +740,18 @@ pub fn spawn_continuous_voice_loop(app: AppHandle, state: AppState) {
                 continue;
             }
 
-            // Find an STT-capable provider with a saved API key (prefer active, then groq/openai/gemini).
+            // Find a genuinely STT-capable provider with a saved API key (Gemini, Groq, or OpenAI).
+            // Never send Whisper multipart audio to OpenRouter / DeepSeek / xAI / Cerebras!
+            let is_stt_supported = |p: &ProviderConfig| -> bool {
+                p.kind == ProviderKind::Gemini
+                    || (p.kind == ProviderKind::OpenAiCompat
+                        && matches!(p.id.as_str(), "groq" | "openai"))
+            };
             let stt_candidate = providers
                 .iter()
                 .find(|p| {
                     p.id == active_id
-                        && matches!(p.kind, ProviderKind::Gemini | ProviderKind::OpenAiCompat)
+                        && is_stt_supported(p)
                         && crate::storage::keychain::has_api_key(&p.id)
                 })
                 .or_else(|| {

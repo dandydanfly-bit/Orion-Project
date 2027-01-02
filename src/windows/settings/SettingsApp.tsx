@@ -11,6 +11,7 @@ import {
   type OrionPreferences,
   type PrivacyLevel,
   type ProviderConfig,
+  type ScreenPreviewResult,
   type ThemeMode,
   type UserMemoryRow,
   type VoiceMode,
@@ -184,6 +185,8 @@ export function SettingsApp() {
   const [sensitiveAppsDraft, setSensitiveAppsDraft] = useState("");
   const [piiSample, setPiiSample] = useState("");
   const [piiPreview, setPiiPreview] = useState<string | null>(null);
+  const [screenPreview, setScreenPreview] = useState<ScreenPreviewResult | null>(null);
+  const [loadingScreenPreview, setLoadingScreenPreview] = useState(false);
   const [usageRows, setUsageRows] = useState<DailyUsageRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<ActionAuditRow[]>([]);
   const [auditQuery, setAuditQuery] = useState("");
@@ -1736,10 +1739,22 @@ export function SettingsApp() {
                       </button>
                     ))}
                   </div>
+                  {(prefs.privacy_level ?? "strict") === "off" && (
+                    <div
+                      className="px-2.5 py-1.5 rounded-lg text-[10.5px] border"
+                      style={{
+                        background: "var(--ui-warn-soft)",
+                        borderColor: "var(--ui-warn-border)",
+                        color: "var(--ui-warn-text)",
+                      }}
+                    >
+                      Peringatan: Privasi layar OFF — seluruh layar dikirim apa adanya tanpa sensor. Aktifkan hanya saat sengaja ingin menunjukkan chat atau dokumen tertentu.
+                    </div>
+                  )}
                   {(prefs.privacy_level ?? "strict") === "smart_blur" && (
                     <div className="flex flex-col gap-2 pt-1">
                       <div className="orion-muted text-[11px]">
-                        Area Sensor Blur Manual (diblur lokal di RAM sebelum unggah):
+                        Smart Blur otomatis menyensor field password Windows (UI Automation) + zona blur manual berikut di RAM sebelum unggah:
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {(
@@ -1793,6 +1808,58 @@ export function SettingsApp() {
                             </span>
                           ))}
                         </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 pt-1.5">
+                    <button
+                      type="button"
+                      disabled={loadingScreenPreview}
+                      onClick={() => {
+                        setLoadingScreenPreview(true);
+                        void orionIpc
+                          .previewScreenForAi()
+                          .then((res) => setScreenPreview(res))
+                          .catch((err) =>
+                            setNotice({ kind: "err", text: `Gagal pratinjau layar: ${String(err)}` }),
+                          )
+                          .finally(() => setLoadingScreenPreview(false));
+                      }}
+                      className="orion-btn orion-btn-soft !py-1.5 !px-3 !text-[11px]"
+                    >
+                      {loadingScreenPreview
+                        ? "Menangkap layar…"
+                        : "Lihat yang akan dikirim ke AI"}
+                    </button>
+                    {screenPreview && (
+                      <button
+                        type="button"
+                        onClick={() => setScreenPreview(null)}
+                        className="orion-btn orion-btn-ghost !py-1.5 !px-2.5 !text-[11px]"
+                      >
+                        Tutup Pratinjau
+                      </button>
+                    )}
+                  </div>
+                  {screenPreview && (
+                    <div
+                      className="p-2.5 rounded-xl border flex flex-col gap-2"
+                      style={{
+                        background: "var(--ui-input)",
+                        borderColor: screenPreview.ok
+                          ? "var(--ui-border-strong)"
+                          : "var(--ui-warn-border)",
+                      }}
+                    >
+                      <div className="text-[11px] font-medium">{screenPreview.message}</div>
+                      {screenPreview.ok && screenPreview.data_base64 && (
+                        <img
+                          src={`data:${screenPreview.mime_type ?? "image/jpeg"};base64,${screenPreview.data_base64}`}
+                          alt="Pratinjau persis gambar yang akan dikirim ke AI"
+                          className="w-full rounded-lg border object-contain max-h-56"
+                          style={{ borderColor: "var(--ui-border)" }}
+                        />
                       )}
                     </div>
                   )}

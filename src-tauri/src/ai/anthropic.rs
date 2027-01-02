@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 
 use super::{
     append_sse_bytes, build_http_client, decode_text_attachment, drain_sse_data_lines,
-    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatRole, ChunkCallback,
+    flush_sse_buffer, AiError, AiProvider, Attachment, ChatRequest, ChatResponse, ChatRole,
+    ChunkCallback, ToolCall,
 };
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -93,18 +96,75 @@ impl AnthropicProvider {
         if !req.system_prompt.trim().is_empty() {
             payload["system"] = json!(req.system_prompt);
         }
+        if !req.tools.is_empty() {
+            let tools_json: Vec<Value> = req
+                .tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "input_schema": t.parameters
+                    })
+                })
+                .collect();
+            payload["tools"] = json!(tools_json);
+        }
         payload
     }
 
-    fn extract_delta(val: &Value) -> Option<String> {
-        if val.get("type")?.as_str()? != "content_block_delta" {
-            return None;
+    fn absorb_sse_event(
+        val: &Value,
+        full_text: &mut String,
+        on_chunk: &ChunkCallback,
+        tool_blocks: &mut BTreeMap<usize, (String, String, String)>,
+    ) {
+        let Some(kind) = val.get("type").and_then(|v| v.as_str()) else {
+            return;
+        };
+        let idx = val.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        match kind {
+            "content_block_start" => {
+                if let Some(cb) = val.get("content_block") {
+                    if cb.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
+                        let id = cb
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("ant_tool")
+                            .to_string();
+                        let name = cb
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        tool_blocks.insert(idx, (id, name, String::new()));
+                    }
+                }
+            }
+            "content_block_delta" => {
+                if let Some(delta) = val.get("delta") {
+                    match delta.get("type").and_then(|v| v.as_str()) {
+                        Some("text_delta") => {
+                            if let Some(text) = delta.get("text").and_then(|v| v.as_str()) {
+                                if !text.is_empty() {
+                                    full_text.push_str(text);
+                                    on_chunk(text.to_string());
+                                }
+                            }
+                        }
+                        Some("input_json_delta") => {
+                            if let Some(pj) = delta.get("partial_json").and_then(|v| v.as_str()) {
+                                if let Some(entry) = tool_blocks.get_mut(&idx) {
+                                    entry.2.push_str(pj);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
-        let delta = val.get("delta")?;
-        if delta.get("type")?.as_str()? != "text_delta" {
-            return None;
-        }
-        delta.get("text").and_then(|v| v.as_str()).map(|s| s.to_string())
     }
 }
 
@@ -145,6 +205,14 @@ impl AiProvider for AnthropicProvider {
         req: ChatRequest,
         on_chunk: ChunkCallback,
     ) -> Result<String, AiError> {
+        Ok(self.stream_chat_turn(req, on_chunk).await?.text)
+    }
+
+    async fn stream_chat_turn(
+        &self,
+        req: ChatRequest,
+        on_chunk: ChunkCallback,
+    ) -> Result<ChatResponse, AiError> {
         let url = format!("{}/messages", self.base_url);
         let payload = self.build_payload(&req);
 
@@ -167,6 +235,7 @@ impl AiProvider for AnthropicProvider {
         let mut stream = res.bytes_stream();
         let mut buffer: Vec<u8> = Vec::new();
         let mut full_text = String::new();
+        let mut tool_blocks: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
 
         while let Some(item) = stream.next().await {
             let bytes = item.map_err(AiError::from_reqwest)?;
@@ -177,27 +246,33 @@ impl AiProvider for AnthropicProvider {
                     continue;
                 }
                 if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
-                    if let Some(delta) = Self::extract_delta(&parsed) {
-                        if !delta.is_empty() {
-                            full_text.push_str(&delta);
-                            on_chunk(delta);
-                        }
-                    }
+                    Self::absorb_sse_event(&parsed, &mut full_text, &on_chunk, &mut tool_blocks);
                 }
             }
         }
 
         if let Some(data) = flush_sse_buffer(&mut buffer) {
             if let Ok(parsed) = serde_json::from_str::<Value>(&data) {
-                if let Some(delta) = Self::extract_delta(&parsed) {
-                    if !delta.is_empty() {
-                        full_text.push_str(&delta);
-                        on_chunk(delta);
-                    }
-                }
+                Self::absorb_sse_event(&parsed, &mut full_text, &on_chunk, &mut tool_blocks);
             }
         }
 
-        Ok(full_text)
+        let tool_calls: Vec<ToolCall> = tool_blocks
+            .into_values()
+            .filter(|(_, name, _)| !name.trim().is_empty())
+            .map(|(id, name, json_str)| {
+                let arguments = serde_json::from_str::<Value>(&json_str).unwrap_or_else(|_| json!({}));
+                ToolCall {
+                    id,
+                    name,
+                    arguments,
+                }
+            })
+            .collect();
+
+        Ok(ChatResponse {
+            text: full_text,
+            tool_calls,
+        })
     }
 }
