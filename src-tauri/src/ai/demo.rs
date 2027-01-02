@@ -54,7 +54,7 @@ impl DemoProvider {
         }
 
         format!(
-            "### Halo dari Orion (Mode Demo Sandbox)\n\nPesanmu diterima: **\"{}\"**{file_note}{screen_note}\n\n- ✅ Streaming respons berjalan mulus\n- ✅ Riwayat percakapan tersimpan di **SQLite lokal**\n- ✅ Tombol **Copy** & **TTS 4 bahasa (🔊)** siap dicoba\n- ✅ Geser slider **Jumlah Kursor AI (1–10)** di **Settings → General**\n\n```ts\nconst brain = \"demo-offline\"; // Ganti ke Gemini / Groq / Ollama kapan saja\n```\n\n*Catatan: Ini mode uji coba offline (bukan API key sungguhan).*"
+            "### Halo dari Orion (Mode Demo Sandbox)\n\nPesanmu diterima: **\"{}\"**{file_note}{screen_note}\n\n- Streaming respons berjalan mulus\n- Riwayat percakapan tersimpan di **SQLite lokal**\n- Tombol **Copy** & **TTS 4 bahasa** siap dicoba\n- Geser slider **Jumlah Kursor AI (1–10)** di **Settings → General**\n\n```ts\nconst brain = \"demo-offline\"; // Ganti ke Gemini / Groq / Ollama kapan saja\n```\n\n*Catatan: Ini mode uji coba offline (bukan API key sungguhan).*"
             ,
             req.user_message.chars().take(120).collect::<String>()
         )

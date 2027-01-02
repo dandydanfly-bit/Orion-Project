@@ -39,7 +39,7 @@ function MiniSwitch({
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className="w-10 h-6 rounded-full p-0.5 transition-all shrink-0 cursor-pointer border-0"
+      className="w-10 h-6 rounded-full p-0.5 transition-[background-color,box-shadow] shrink-0 cursor-pointer border-0"
       style={{
         background: checked ? "var(--ui-success)" : "var(--ui-switch-off)",
         boxShadow: checked ? "0 2px 8px rgba(16, 185, 129, 0.30)" : "inset 0 1px 2px rgba(0, 0, 0, 0.16)",
@@ -222,7 +222,7 @@ export function OnboardingApp() {
                 <button
                   type="button"
                   onClick={() => setStep(item.id)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-all cursor-pointer"
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-[background-color,border-color,color] cursor-pointer"
                   style={{
                     background: isCurrent
                       ? "var(--ui-accent-soft)"
@@ -416,7 +416,7 @@ export function OnboardingApp() {
                   <input
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
-                    placeholder="contoh: gemini-2.5-flash"
+                    placeholder="contoh: gemini-3.8-flash"
                     className="orion-input"
                   />
                 </label>
@@ -501,7 +501,7 @@ export function OnboardingApp() {
                     key={l.code}
                     type="button"
                     onClick={() => toggleLang(l.code)}
-                    className="px-3.5 py-3 rounded-xl text-left transition-all cursor-pointer flex items-center justify-between gap-2"
+                    className="px-3.5 py-3 rounded-xl text-left transition-[background-color,border-color,color] cursor-pointer flex items-center justify-between gap-2"
                     style={{
                       background: active ? "var(--ui-accent-soft)" : "var(--ui-card)",
                       border: `1px solid ${active ? "var(--ui-accent-border)" : "var(--ui-border)"}`,

@@ -49,21 +49,21 @@ body {
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.03em;
-  color: rgba(242, 244, 248, 0.92);
-  background: rgba(17, 18, 26, 0.62);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(244, 243, 239, 0.94);
+  background: rgba(13, 14, 17, 0.78);
+  border: 1px solid rgba(244, 243, 239, 0.14);
   backdrop-filter: blur(18px);
   opacity: 0;
   animation: fade-sub 0.7s cubic-bezier(0.22, 1, 0.36, 1) 1.95s forwards;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
 }
 
 .hello-dot {
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #3b9eff, #7c5cff);
-  box-shadow: 0 0 8px rgba(59, 158, 255, 0.8);
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.26);
 }
 
 @keyframes draw-hello {

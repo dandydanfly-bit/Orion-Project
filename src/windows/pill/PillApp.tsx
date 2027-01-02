@@ -561,7 +561,7 @@ export function PillApp() {
         : streaming || appState?.status === "thinking" || appState?.status === "listening"
           ? {
               background: "var(--ui-accent-grad)",
-              boxShadow: "0 0 14px rgba(46, 144, 250, 0.85)",
+              boxShadow: "0 0 14px rgba(245, 158, 11, 0.72)",
             }
           : undefined;
 
@@ -578,12 +578,12 @@ export function PillApp() {
     >
       <form
         onSubmit={submitPrompt}
-        className="orion-glass flex items-center gap-2 px-3.5 h-[56px] shrink-0 transition-all"
+        className="orion-glass flex items-center gap-2 px-3.5 h-[56px] shrink-0 transition-[background-color,border-color,box-shadow]"
         style={{
           borderRadius: "var(--radius-pill)",
           borderColor: dragging ? "var(--orion-accent)" : undefined,
           boxShadow: dragging
-            ? "0 0 0 2px var(--ui-accent-soft), 0 0 28px rgba(46, 144, 250, 0.42)"
+            ? "0 0 0 2px var(--ui-accent-soft), 0 0 24px rgba(245, 158, 11, 0.34)"
             : undefined,
         }}
       >
@@ -869,13 +869,16 @@ export function PillApp() {
                           {msg.attachment_names.map((name, idx) => (
                             <span
                               key={`${name}-${idx}`}
-                              className="text-[10px] px-1.5 py-0.5 rounded-md border"
+                              className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md border"
                               style={{
                                 background: "var(--ui-input)",
                                 borderColor: "var(--ui-border)",
                               }}
                             >
-                              📎 {name}
+                              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0 opacity-75">
+                                <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                              </svg>
+                              <span>{name}</span>
                             </span>
                           ))}
                         </div>
@@ -918,8 +921,13 @@ export function PillApp() {
                     color: "var(--ui-warn-text)",
                   }}
                 >
-                  <div className="text-[11.5px] font-semibold">
-                    ⚠ Konfirmasi Aksi Berisiko: {pendingConfirm.label}
+                  <div className="text-[11.5px] font-semibold inline-flex items-center gap-1.5">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                      <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+                      <path d="M12 9v4" />
+                      <path d="M12 17h.01" />
+                    </svg>
+                    <span>Konfirmasi Aksi Berisiko: {pendingConfirm.label}</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <button
@@ -994,7 +1002,7 @@ export function PillApp() {
                               : s.status === "running"
                                 ? "●"
                                 : s.status === "waiting_idle" || s.status === "waiting_approval"
-                                  ? "⏳"
+                                  ? "◌"
                                   : "○";
                     const tone =
                       s.status === "done"
@@ -1080,13 +1088,13 @@ export function PillApp() {
           )}
 
           <div
-            className="flex items-center justify-between px-3 py-2 border-t text-[11px]"
+            className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 border-t text-[11px]"
             style={{
               borderColor: "var(--orion-glass-border)",
               background: "var(--ui-sidebar)",
             }}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={handleNewChat}
@@ -1195,8 +1203,24 @@ export function PillApp() {
                       speaking ? "orion-btn-soft" : ""
                     }`}
                     title={speaking ? "Stop suara" : "Bacakan jawaban (TTS 4 bahasa)"}
+                    aria-label={speaking ? "Stop suara" : "Bacakan jawaban"}
                   >
-                    {speaking ? "Stop 🔊" : "🔊"}
+                    {speaking ? (
+                      <>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                          <path d="M11 5 6 9H2v6h4l5 4V5Z" />
+                          <line x1="22" y1="9" x2="16" y2="15" />
+                          <line x1="16" y1="9" x2="22" y2="15" />
+                        </svg>
+                        <span>Stop</span>
+                      </>
+                    ) : (
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                        <path d="M11 5 6 9H2v6h4l5 4V5Z" />
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                      </svg>
+                    )}
                   </button>
                   <button
                     type="button"

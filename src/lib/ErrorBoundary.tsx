@@ -25,12 +25,12 @@ export class ErrorBoundary extends Component<Props, State> {
       return (
         <div
           style={{
-            height: "100vh",
+            height: "100dvh",
             width: "100vw",
             padding: 24,
             boxSizing: "border-box",
-            background: "#18181c",
-            color: "#f5f5f7",
+            background: "#0d0e11",
+            color: "#f4f3ef",
             fontFamily: "system-ui, sans-serif",
             display: "flex",
             flexDirection: "column",

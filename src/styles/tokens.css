@@ -167,67 +167,67 @@
   :root:not([data-theme="dark"]) {
     color-scheme: light;
 
-    --ui-bg: linear-gradient(155deg, #f8f9fc 0%, #eff2f8 60%, #f3f4fa 100%);
-    --ui-bg-solid: #f4f6fa;
-    --ui-sidebar: rgba(15, 23, 42, 0.032);
-    --ui-card: rgba(255, 255, 255, 0.86);
-    --ui-card-hover: rgba(255, 255, 255, 0.98);
-    --ui-card-elevated: rgba(255, 255, 255, 0.94);
-    --ui-input: #ffffff;
-    --ui-input-hover: #fbfcfe;
-    --ui-border: rgba(15, 23, 42, 0.09);
-    --ui-border-strong: rgba(15, 23, 42, 0.16);
-    --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --ui-bg: #f6f5f0;
+    --ui-bg-solid: #f6f5f0;
+    --ui-sidebar: #efeee8;
+    --ui-card: #ffffff;
+    --ui-card-hover: #fbfaf7;
+    --ui-card-elevated: #ffffff;
+    --ui-input: #f8f7f3;
+    --ui-input-hover: #ffffff;
+    --ui-border: rgba(18, 18, 20, 0.095);
+    --ui-border-strong: rgba(18, 18, 20, 0.18);
+    --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 
-    --orion-glass-bg: rgba(250, 251, 254, 0.92);
-    --orion-glass-border: rgba(15, 23, 42, 0.10);
-    --orion-surface-subtle: rgba(15, 23, 42, 0.048);
-    --orion-surface-user: linear-gradient(135deg, rgba(0, 122, 255, 0.13), rgba(109, 74, 255, 0.11));
-    --orion-shadow: 0 14px 38px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+    --orion-glass-bg: rgba(248, 247, 243, 0.97);
+    --orion-glass-border: rgba(18, 18, 20, 0.14);
+    --orion-surface-subtle: rgba(18, 18, 20, 0.05);
+    --orion-surface-user: #eae8e1;
+    --orion-shadow: 0 20px 48px rgba(18, 18, 20, 0.18), 0 2px 8px rgba(18, 18, 20, 0.08);
 
-    --orion-text-primary: #101828;
-    --orion-text-secondary: #475467;
-    --ui-text-tertiary: #667085;
+    --orion-text-primary: #141416;
+    --orion-text-secondary: #5c5b56;
+    --ui-text-tertiary: #84827a;
 
-    --orion-accent: #0070f3;
-    --ui-accent-2: #6d4aff;
-    --ui-accent-grad: linear-gradient(135deg, #0070f3 0%, #6d4aff 100%);
-    --ui-accent-soft: rgba(0, 112, 243, 0.11);
-    --ui-accent-border: rgba(0, 112, 243, 0.34);
-    --ui-accent-text: #0058c4;
+    --orion-accent: #141416;
+    --ui-accent-2: #b45309;
+    --ui-accent-grad: #141416;
+    --ui-accent-soft: rgba(20, 20, 22, 0.08);
+    --ui-accent-border: rgba(20, 20, 22, 0.28);
+    --ui-accent-text: #141416;
 
-    --ui-violet-soft: rgba(109, 74, 255, 0.11);
-    --ui-violet-border: rgba(109, 74, 255, 0.34);
-    --ui-violet-text: #5b32e6;
+    --ui-violet-soft: rgba(180, 83, 9, 0.10);
+    --ui-violet-border: rgba(180, 83, 9, 0.34);
+    --ui-violet-text: #92400e;
 
-    --ui-success: #16a34a;
-    --ui-success-soft: rgba(22, 163, 74, 0.11);
-    --ui-success-border: rgba(22, 163, 74, 0.32);
-    --ui-success-text: #15803d;
+    --ui-success: #059669;
+    --ui-success-soft: rgba(5, 150, 105, 0.10);
+    --ui-success-border: rgba(5, 150, 105, 0.32);
+    --ui-success-text: #047857;
 
     --ui-warn: #d97706;
-    --ui-warn-soft: rgba(217, 119, 6, 0.11);
+    --ui-warn-soft: rgba(217, 119, 6, 0.10);
     --ui-warn-border: rgba(217, 119, 6, 0.34);
     --ui-warn-text: #b45309;
 
     --ui-danger: #dc2626;
-    --ui-danger-soft: rgba(220, 38, 38, 0.10);
-    --ui-danger-border: rgba(220, 38, 38, 0.32);
+    --ui-danger-soft: rgba(220, 38, 38, 0.09);
+    --ui-danger-border: rgba(220, 38, 38, 0.30);
     --ui-danger-text: #b91c1c;
 
-    --ui-switch-off: rgba(15, 23, 42, 0.18);
+    --ui-switch-off: rgba(18, 18, 20, 0.18);
     --ui-option-bg: #ffffff;
-    --ui-scrollbar: rgba(15, 23, 42, 0.18);
-    --ui-scrollbar-hover: rgba(15, 23, 42, 0.32);
+    --ui-scrollbar: rgba(18, 18, 20, 0.18);
+    --ui-scrollbar-hover: rgba(18, 18, 20, 0.34);
 
-    --code-bg: #f1f4f9;
-    --code-header-bg: rgba(15, 23, 42, 0.04);
-    --code-border: rgba(15, 23, 42, 0.09);
-    --code-text: #1e293b;
-    --code-kw: #6d28d9;
-    --code-str: #15803d;
+    --code-bg: #efeee8;
+    --code-header-bg: #e6e4dc;
+    --code-border: rgba(18, 18, 20, 0.09);
+    --code-text: #1c1c1f;
+    --code-kw: #92400e;
+    --code-str: #047857;
     --code-num: #b45309;
-    --code-cmt: #64748b;
+    --code-cmt: #73726c;
     --code-type: #1d4ed8;
   }
 }
@@ -242,6 +242,7 @@ body {
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
 }
 
 button,
@@ -377,7 +378,7 @@ textarea:not(.orion-pill-input):focus-visible {
 }
 
 .orion-btn:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 
 .orion-btn:disabled {
@@ -461,7 +462,11 @@ textarea:not(.orion-pill-input):focus-visible {
   background: var(--ui-card);
   border: 1px solid var(--ui-border);
   color: var(--orion-text-secondary);
-  transition: all 140ms ease;
+  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 110ms ease-out;
+}
+
+.orion-chip:active {
+  transform: scale(0.97);
 }
 
 .orion-chip:hover {
@@ -617,5 +622,15 @@ textarea:not(.orion-pill-input):focus-visible {
   }
   50% {
     opacity: 0.2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

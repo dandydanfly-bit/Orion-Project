@@ -121,7 +121,7 @@ function Toggle({
         aria-checked={checked}
         aria-label={label}
         onClick={() => onChange(!checked)}
-        className="w-10 h-6 rounded-full p-0.5 transition-all shrink-0 cursor-pointer border-0"
+        className="w-10 h-6 rounded-full p-0.5 transition-[background-color,box-shadow] shrink-0 cursor-pointer border-0"
         style={{
           background: checked ? "var(--ui-success)" : "var(--ui-switch-off)",
           boxShadow: checked
@@ -502,7 +502,7 @@ export function SettingsApp() {
                     setTab(item.id);
                     setNotice(null);
                   }}
-                  className="text-left px-2.5 py-2 rounded-xl transition-all cursor-pointer flex items-center gap-2.5"
+                  className="text-left px-2.5 py-2 rounded-xl transition-[background-color,border-color,color] cursor-pointer flex items-center gap-2.5"
                   style={{
                     background: active ? "var(--ui-accent-soft)" : "transparent",
                     border: `1px solid ${active ? "var(--ui-accent-border)" : "transparent"}`,
@@ -543,13 +543,7 @@ export function SettingsApp() {
               border: "1px solid var(--ui-border)",
             }}
           >
-            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold">
-              <span
-                className="w-1.5 h-1.5 rounded-full"
-                style={{ background: "var(--ui-success)" }}
-              />
-              <span>Orion v3.0</span>
-            </div>
+            <span className="text-[10.5px] font-semibold tracking-tight">Orion 3.0.0</span>
             <span className="orion-tertiary text-[9.5px] font-mono">
               {prefs?.theme ?? "auto"}
             </span>
@@ -916,7 +910,14 @@ export function SettingsApp() {
                       color: "var(--ui-warn-text)",
                     }}
                   >
-                    <span>⚠ {shortcutError}</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+                        <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+                        <path d="M12 9v4" />
+                        <path d="M12 17h.01" />
+                      </svg>
+                      <span>{shortcutError}</span>
+                    </span>
                     <div className="flex gap-2">
                       <button
                         type="button"

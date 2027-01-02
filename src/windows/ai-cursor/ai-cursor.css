@@ -7,7 +7,7 @@ body {
   margin: 0;
   padding: 0;
   width: 100vw;
-  height: 100vh;
+  height: 100dvh;
   background: transparent;
   overflow: hidden;
   pointer-events: none;
@@ -237,5 +237,22 @@ body {
   }
   50% {
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36), 0 0 0 6px rgba(255, 255, 255, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cursor-root,
+  .cursor-arrow,
+  .cursor-hint,
+  .takeover-border {
+    transition: none;
+  }
+
+  .cursor-root.idle .cursor-arrow,
+  .cursor-root.pointing .cursor-ripple,
+  .cursor-root.thinking .cursor-badge,
+  .cursor-root.listening .cursor-badge,
+  .cursor-root.waiting_approval .cursor-badge {
+    animation: none;
   }
 }

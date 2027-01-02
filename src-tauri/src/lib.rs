@@ -83,24 +83,29 @@ async fn build_snapshot(state: &AppState) -> AppStateSnapshot {
     guard.snapshot(has_key)
 }
 
-fn ensure_default_providers_present(cfg: &mut PersistedConfig) {
+fn ensure_default_providers_present(cfg: &mut PersistedConfig) -> bool {
+    let mut changed = false;
     // Auto-migrate retired provider models so existing user configs never hit HTTP 404 on startup.
     for p in &mut cfg.providers {
         if p.id == "gemini" && p.model.eq_ignore_ascii_case("gemini-2.5-flash") {
             p.model = "gemini-3.8-flash".to_string();
+            changed = true;
             if p.fast_model.as_deref() == Some("gemini-2.5-flash") || p.fast_model.is_none() {
                 p.fast_model = Some("gemini-3.5-flash-lite".to_string());
             }
         }
         if p.id == "groq" && p.model.eq_ignore_ascii_case("llama-3.3-70b-versatile") {
             p.model = "openai/gpt-oss-20b".to_string();
+            changed = true;
         }
     }
     for def in crate::state::default_providers() {
         if !cfg.providers.iter().any(|p| p.id == def.id) {
             cfg.providers.push(def);
+            changed = true;
         }
     }
+    changed
 }
 
 fn position_status_dot_with_size(app: &AppHandle, pos: DotPosition, expanded: bool) {
@@ -2539,6 +2544,23 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
+    let emergency_stop = MenuItem::with_id(
+        app,
+        "emergency_stop",
+        "STOP Darurat (Ctrl+Alt+O / Esc 2x)",
+        true,
+        None::<&str>,
+    )?;
+    let mode_watch = MenuItem::with_id(app, "mode_watch", "Watch (Hanya Saran)", true, None::<&str>)?;
+    let mode_assist = MenuItem::with_id(app, "mode_assist", "Assist (Default Aman)", true, None::<&str>)?;
+    let mode_takeover = MenuItem::with_id(app, "mode_takeover", "Takeover (Kontrol Penuh)", true, None::<&str>)?;
+    let mode_menu = Submenu::with_items(
+        app,
+        "Mode Kerja Orion",
+        true,
+        &[&mode_watch, &mode_assist, &mode_takeover],
+    )?;
+
     let settings = MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Orion", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -2548,6 +2570,8 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &open_pill,
+            &emergency_stop,
+            &mode_menu,
             &sep1,
             &toggle_cursor,
             &demo_cursor,
@@ -2570,6 +2594,25 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             let id = event.id().as_ref();
             match id {
                 "open_pill" => toggle_pill_internal(app),
+                "emergency_stop" => {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<AppState>();
+                        let _ = emergency_stop_all(app.clone(), state).await;
+                    });
+                }
+                "mode_watch" | "mode_assist" | "mode_takeover" => {
+                    let mode = match id {
+                        "mode_watch" => AgentMode::Watch,
+                        "mode_takeover" => AgentMode::Takeover,
+                        _ => AgentMode::Assist,
+                    };
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<AppState>();
+                        let _ = set_agent_mode(app.clone(), state, mode).await;
+                    });
+                }
                 "settings" => {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -2749,7 +2792,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let mut loaded = load_config(app.handle());
-            ensure_default_providers_present(&mut loaded);
+            if ensure_default_providers_present(&mut loaded) {
+                let _ = save_config(app.handle(), &loaded);
+            }
 
             let show_hello = loaded.preferences.show_hello_on_startup;
             let needs_onboarding = !loaded.preferences.has_completed_onboarding;

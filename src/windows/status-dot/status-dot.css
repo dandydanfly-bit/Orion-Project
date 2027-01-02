@@ -1,48 +1,57 @@
 :root,
 :root[data-theme="dark"] {
-  --dot-bg: rgba(18, 20, 29, 0.88);
-  --dot-border: rgba(255, 255, 255, 0.14);
-  --dot-text: #f2f4f8;
-  --dot-muted: #98a2b3;
-  --dot-hover: rgba(255, 255, 255, 0.09);
-  --dot-sep: rgba(255, 255, 255, 0.09);
-  --dot-chip-bg: rgba(255, 255, 255, 0.06);
-  --dot-primary-bg: linear-gradient(135deg, rgba(46, 144, 250, 0.28), rgba(124, 92, 255, 0.24));
-  --dot-primary-border: rgba(68, 158, 255, 0.36);
-  --dot-shadow: 0 16px 44px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --dot-on-bg: rgba(34, 197, 94, 0.18);
-  --dot-on-text: #6ee7a0;
+  --dot-bg: rgba(13, 14, 17, 0.96);
+  --dot-border: rgba(244, 243, 239, 0.13);
+  --dot-text: #f4f3ef;
+  --dot-muted: #9a9891;
+  --dot-hover: rgba(244, 243, 239, 0.07);
+  --dot-sep: rgba(244, 243, 239, 0.09);
+  --dot-chip-bg: rgba(244, 243, 239, 0.06);
+  --dot-primary-bg: rgba(244, 243, 239, 0.11);
+  --dot-primary-border: rgba(244, 243, 239, 0.26);
+  --dot-shadow: 0 20px 52px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --dot-on-bg: rgba(16, 185, 129, 0.14);
+  --dot-on-text: #6ee7b7;
+  --dot-accent-hover: rgba(217, 119, 6, 0.16);
+  --dot-accent-border: rgba(217, 119, 6, 0.45);
+  --dot-accent-text: #fbbf24;
 }
 
 :root[data-theme="light"] {
-  --dot-bg: rgba(252, 252, 255, 0.94);
-  --dot-border: rgba(15, 23, 42, 0.12);
-  --dot-text: #101828;
-  --dot-muted: #475467;
-  --dot-hover: rgba(15, 23, 42, 0.06);
-  --dot-sep: rgba(15, 23, 42, 0.08);
-  --dot-chip-bg: rgba(15, 23, 42, 0.05);
-  --dot-primary-bg: linear-gradient(135deg, rgba(0, 112, 243, 0.14), rgba(109, 74, 255, 0.12));
-  --dot-primary-border: rgba(0, 112, 243, 0.28);
-  --dot-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --dot-on-bg: rgba(22, 163, 74, 0.13);
-  --dot-on-text: #15803d;
+  --dot-bg: rgba(248, 247, 243, 0.97);
+  --dot-border: rgba(18, 18, 20, 0.13);
+  --dot-text: #141416;
+  --dot-muted: #5c5b56;
+  --dot-hover: rgba(18, 18, 20, 0.055);
+  --dot-sep: rgba(18, 18, 20, 0.08);
+  --dot-chip-bg: rgba(18, 18, 20, 0.05);
+  --dot-primary-bg: rgba(20, 20, 22, 0.08);
+  --dot-primary-border: rgba(20, 20, 22, 0.24);
+  --dot-shadow: 0 16px 40px rgba(18, 18, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --dot-on-bg: rgba(5, 150, 105, 0.11);
+  --dot-on-text: #047857;
+  --dot-accent-hover: rgba(180, 83, 9, 0.12);
+  --dot-accent-border: rgba(180, 83, 9, 0.36);
+  --dot-accent-text: #92400e;
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --dot-bg: rgba(252, 252, 255, 0.94);
-    --dot-border: rgba(15, 23, 42, 0.12);
-    --dot-text: #101828;
-    --dot-muted: #475467;
-    --dot-hover: rgba(15, 23, 42, 0.06);
-    --dot-sep: rgba(15, 23, 42, 0.08);
-    --dot-chip-bg: rgba(15, 23, 42, 0.05);
-    --dot-primary-bg: linear-gradient(135deg, rgba(0, 112, 243, 0.14), rgba(109, 74, 255, 0.12));
-    --dot-primary-border: rgba(0, 112, 243, 0.28);
-    --dot-shadow: 0 14px 36px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
-    --dot-on-bg: rgba(22, 163, 74, 0.13);
-    --dot-on-text: #15803d;
+    --dot-bg: rgba(248, 247, 243, 0.97);
+    --dot-border: rgba(18, 18, 20, 0.13);
+    --dot-text: #141416;
+    --dot-muted: #5c5b56;
+    --dot-hover: rgba(18, 18, 20, 0.055);
+    --dot-sep: rgba(18, 18, 20, 0.08);
+    --dot-chip-bg: rgba(18, 18, 20, 0.05);
+    --dot-primary-bg: rgba(20, 20, 22, 0.08);
+    --dot-primary-border: rgba(20, 20, 22, 0.24);
+    --dot-shadow: 0 16px 40px rgba(18, 18, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --dot-on-bg: rgba(5, 150, 105, 0.11);
+    --dot-on-text: #047857;
+    --dot-accent-hover: rgba(180, 83, 9, 0.12);
+    --dot-accent-border: rgba(180, 83, 9, 0.36);
+    --dot-accent-text: #92400e;
   }
 }
 
@@ -89,8 +98,8 @@ body {
 }
 
 .dot-capsule:hover {
-  transform: scale(1.1);
-  border-color: rgba(46, 144, 250, 0.55);
+  transform: scale(1.08);
+  border-color: var(--dot-accent-border);
 }
 
 .dot-core,
@@ -122,8 +131,8 @@ body {
 
 .listening,
 .thinking {
-  background: #2e90fa;
-  box-shadow: 0 0 12px rgba(46, 144, 250, 0.9);
+  background: #10b981;
+  box-shadow: 0 0 10px rgba(16, 185, 129, 0.78);
   animation: pulse 0.95s ease-in-out infinite;
 }
 
@@ -275,9 +284,9 @@ body {
 }
 
 .snooze-btn:hover {
-  background: rgba(46, 144, 250, 0.2);
-  border-color: rgba(46, 144, 250, 0.5);
-  color: #2e90fa;
+  background: var(--dot-accent-hover);
+  border-color: var(--dot-accent-border);
+  color: var(--dot-accent-text);
 }
 
 @keyframes pop-in {
