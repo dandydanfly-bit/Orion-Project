@@ -1270,14 +1270,17 @@ export function PillApp() {
             <div className="flex items-center gap-1.5 shrink-0">
               {telemetry && (
                 <span
-                  className="orion-mono text-[9.5px] px-1.5 py-0.5 rounded-md border orion-tertiary"
+                  className="orion-mono text-[9.5px] px-2 py-0.5 rounded-md border orion-tertiary"
                   style={{
                     background: "var(--ui-input)",
                     borderColor: "var(--ui-border)",
                   }}
-                  title={`CPU ${telemetry.cpu_pct}% · RAM ${telemetry.ram_used_gb}/${telemetry.ram_total_gb} GB (Sisa ${telemetry.ram_free_gb} GB) · ${telemetry.tool_count} tools · ${telemetry.memory_count} memori`}
+                  title={`CPU ${telemetry.cpu_pct}% · GPU ${telemetry.gpu_pct ?? "—"}% · Suhu ${telemetry.gpu_temp_c ?? telemetry.sys_temp_c ?? "—"}°C · RAM ${telemetry.ram_used_gb}/${telemetry.ram_total_gb} GB (Sisa ${telemetry.ram_free_gb} GB)`}
                 >
-                  {Math.round(telemetry.cpu_pct)}% · {telemetry.ram_used_gb.toFixed(1)}G
+                  {Math.round(telemetry.cpu_pct)}%
+                  {typeof telemetry.gpu_temp_c === "number"
+                    ? ` · ${Math.round(telemetry.gpu_temp_c)}°C`
+                    : ` · ${telemetry.ram_used_gb.toFixed(1)}G`}
                 </span>
               )}
               {(streamingText || lastAssistant) && (

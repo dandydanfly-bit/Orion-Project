@@ -797,6 +797,13 @@ pub fn system_control_os(op: &str, value: Option<&str>) -> Result<String, String
                 .map_err(|e| format!("Gagal mengunci layar: {e}"))?;
             Ok("Layar Windows dikunci.".to_string())
         }
+        "open_task_manager" | "task_manager" | "taskmgr" => {
+            std::process::Command::new("explorer.exe")
+                .arg("taskmgr.exe")
+                .spawn()
+                .map_err(|e| format!("Gagal membuka Task Manager: {e}"))?;
+            Ok("Task Manager dibuka.".to_string())
+        }
         "open_settings" => {
             let page = value.unwrap_or("home").trim().to_ascii_lowercase();
             let uri = match page.as_str() {
@@ -1606,6 +1613,7 @@ pub struct NowPlayingSnapshot {
     pub source: String,
     pub position_secs: u64,
     pub duration_secs: u64,
+    pub artwork_data_url: Option<String>,
 }
 
 /// Live synced/plain lyrics returned by LRCLIB (zero API key, connects with Spotify & any active track).
@@ -1644,6 +1652,45 @@ pub struct WeatherSnapshot {
 
 static WEATHER_CACHE: LazyLock<Mutex<Option<(String, Instant, WeatherSnapshot)>>> =
     LazyLock::new(|| Mutex::new(None));
+
+type ArtworkCacheEntry = (String, Option<String>);
+
+static ARTWORK_CACHE: LazyLock<Mutex<Option<ArtworkCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+#[cfg(target_os = "windows")]
+fn read_winrt_thumbnail_data_url(
+    props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties,
+) -> Option<String> {
+    use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+    use base64::Engine;
+    use windows::Storage::Streams::DataReader;
+
+    let thumb_ref = props.Thumbnail().ok()?;
+    let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+    let raw_size = stream.Size().ok()?;
+    if raw_size == 0 || raw_size > 1_048_576 {
+        return None;
+    }
+    let size = raw_size as u32;
+    let reader = DataReader::CreateDataReader(&stream).ok()?;
+    let loaded = reader.LoadAsync(size).ok()?.get().ok()?;
+    if loaded == 0 {
+        return None;
+    }
+    let mut bytes = vec![0u8; loaded as usize];
+    reader.ReadBytes(&mut bytes).ok()?;
+    let mime = if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    };
+    Some(format!("data:{mime};base64,{}", BASE64_STANDARD.encode(&bytes)))
+}
 
 /// Reads real-time Windows media session via pure native Rust WinRT GSMTC
 /// (`Spotify`, `Chrome`, `Edge`, `Apple Music`, `VLC`) — < 2 ms, ZERO PowerShell subprocesses!
@@ -1784,6 +1831,24 @@ pub fn get_now_playing_os() -> NowPlayingSnapshot {
         return NowPlayingSnapshot::default();
     }
 
+    let cache_key = format!("{artist}|{title}");
+    let artwork_data_url = {
+        let cached = ARTWORK_CACHE
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().filter(|(k, _)| k == &cache_key).map(|(_, v)| v.clone()));
+        match cached {
+            Some(hit) => hit,
+            None => {
+                let fresh = read_winrt_thumbnail_data_url(&props);
+                if let Ok(mut g) = ARTWORK_CACHE.lock() {
+                    *g = Some((cache_key, fresh.clone()));
+                }
+                fresh
+            }
+        }
+    };
+
     NowPlayingSnapshot {
         has_session: true,
         playing,
@@ -1793,6 +1858,7 @@ pub fn get_now_playing_os() -> NowPlayingSnapshot {
         source,
         position_secs,
         duration_secs,
+        artwork_data_url,
     }
 }
 

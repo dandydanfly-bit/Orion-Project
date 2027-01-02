@@ -8,12 +8,12 @@
   </head>
   <body>
     <div id="shell" class="notch-shell">
-      <!-- COLLAPSED iPhone 13 Matte Notch (Flush to top bezel y = 0) -->
+      <!-- COLLAPSED iPhone 13 Hardware Notch (Flush y = 0) -->
       <button
         id="notch-bar"
         class="notch-bar"
         type="button"
-        title="Orion — Klik untuk membuka Notch"
+        title="Orion — Klik untuk membuka HUD"
         aria-label="Orion Dynamic Notch"
         aria-expanded="false"
       >
@@ -23,321 +23,452 @@
         </span>
         <span class="bar-sep" aria-hidden="true"></span>
         <span id="bar-mid" class="bar-mid">
+          <img id="bar-art" class="bar-art hidden" alt="" />
           <span id="bar-eq" class="eq hidden" aria-hidden="true">
             <i></i><i></i><i></i>
           </span>
-          <span id="bar-ticker" class="bar-ticker">CPU --% · RAM --G</span>
+          <span id="bar-ticker" class="bar-ticker">CPU --% · --°</span>
         </span>
-        <span id="bar-weather" class="bar-weather">--°</span>
+        <span class="bar-wx-wrap">
+          <span id="bar-wx-icon" class="bar-wx-icon" aria-hidden="true"></span>
+          <span id="bar-weather" class="bar-weather">--°</span>
+        </span>
       </button>
 
-      <!-- EXPANDED Dynamic Notch Deck (448 x 530) -->
-      <section id="deck" class="notch-deck hidden" role="dialog" aria-label="Orion Dynamic Notch">
-        <!-- Hero Header: Clock + Date + Quiet Weather + Collapse -->
+      <!-- EXPANDED Studio Instrument Deck (464 x 548) -->
+      <section id="deck" class="notch-deck hidden" role="dialog" aria-label="Orion Instrument HUD">
+        <!-- Minimal Editorial Header -->
         <header class="deck-header">
           <div class="clock-block">
-            <div class="clock-row">
-              <span id="deck-clock" class="deck-clock">00:00:00</span>
-              <span class="status-inline">
-                <span id="menu-dot" class="mini-dot standby"></span>
-                <span id="menu-status">Standby</span>
-              </span>
+            <div class="clock-display-row">
+              <span id="deck-hm" class="deck-hm">00:00</span>
+              <span id="deck-sec" class="deck-sec">:00</span>
             </div>
             <div id="deck-date" class="deck-date">Memuat tanggal…</div>
           </div>
 
-          <div class="header-right">
+          <div class="header-actions">
+            <span class="status-tag">
+              <span id="menu-dot" class="mini-dot standby"></span>
+              <span id="menu-status">Standby</span>
+            </span>
+
             <button
-              id="btn-header-weather"
-              class="weather-chip"
+              id="btn-snooze-toggle"
+              class="icon-pill"
               type="button"
-              title="Lihat ramalan cuaca 4 hari"
+              title="Snooze / Jangan Ganggu"
+              aria-label="Snooze"
             >
-              <span id="hdr-wx-temp" class="wx-temp">--°C</span>
-              <span id="hdr-wx-meta" class="wx-meta">Memuat…</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z" />
+              </svg>
             </button>
+
             <button
               id="btn-collapse"
-              class="collapse-btn"
+              class="icon-pill"
               type="button"
               title="Tutup (Esc)"
               aria-label="Tutup Notch"
             >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="18 15 12 9 6 15" />
               </svg>
             </button>
           </div>
         </header>
 
-        <!-- 3-Segment Navigation -->
-        <nav class="notch-tabs" role="tablist" aria-label="Panel Orion">
-          <button class="tab-btn active" data-tab="cockpit" role="tab" aria-selected="true" type="button">
+        <!-- Collapsible Inline Snooze Drawer (zero permanent visual clutter) -->
+        <div id="snooze-drawer" class="snooze-drawer hidden">
+          <span class="snooze-label">Jangan Ganggu</span>
+          <div class="snooze-pills">
+            <button class="snz-btn" data-mins="5" type="button">5m</button>
+            <button class="snz-btn" data-mins="15" type="button">15m</button>
+            <button class="snz-btn" data-mins="30" type="button">30m</button>
+            <button class="snz-btn" data-mins="60" type="button">1j</button>
+            <button class="snz-btn" data-mins="120" type="button">2j</button>
+            <button id="btn-clear-snooze" class="snz-btn active-off hidden" type="button">Matikan</button>
+          </div>
+        </div>
+
+        <!-- Spring-Gliding 3-Tab Segmented Bar -->
+        <nav class="notch-tabs" role="tablist" aria-label="Navigasi Orion">
+          <span id="tab-slider" class="tab-slider" aria-hidden="true"></span>
+          <button class="tab-btn active" data-tab="overview" data-idx="0" role="tab" aria-selected="true" type="button">
             Overview
           </button>
-          <button class="tab-btn" data-tab="music" role="tab" aria-selected="false" type="button">
-            <span>Media &amp; Lirik</span>
+          <button class="tab-btn" data-tab="media" data-idx="1" role="tab" aria-selected="false" type="button">
+            <span>Media</span>
             <span id="tab-music-dot" class="live-dot hidden"></span>
           </button>
-          <button class="tab-btn" data-tab="weather" role="tab" aria-selected="false" type="button">
+          <button class="tab-btn" data-tab="weather" data-idx="2" role="tab" aria-selected="false" type="button">
             Cuaca &amp; Sistem
           </button>
         </nav>
 
-        <!-- TAB 1: OVERVIEW -->
-        <div id="panel-cockpit" class="tab-panel">
-          <div class="hw-grid">
-            <div class="hw-tile">
-              <div class="hw-top">
-                <span class="hw-label">CPU</span>
-                <span id="val-cpu" class="hw-val">--%</span>
+        <!-- ================= TAB 1: OVERVIEW (LIVE GRAPHS + MEMORY + CONTROL DOCK) ================= -->
+        <div id="panel-overview" class="tab-panel active">
+          <!-- 3 Interactive Live Telemetry Sparkline Cards: CPU · GPU · Suhu -->
+          <div class="chart-trio">
+            <div class="chart-card">
+              <div class="chart-head">
+                <span class="chart-kicker">CPU</span>
+                <span id="cpu-meta" class="chart-sub">-- core</span>
               </div>
-              <div class="meter"><div id="bar-cpu" class="meter-fill" style="width: 0%"></div></div>
-              <div id="sub-cpu" class="hw-sub">Memindai prosesor…</div>
+              <div id="val-cpu" class="chart-value">--%</div>
+              <div id="chart-cpu" class="spark-host"></div>
             </div>
 
-            <div class="hw-tile">
-              <div class="hw-top">
-                <span class="hw-label">RAM</span>
-                <span id="val-ram-pct" class="hw-val">--%</span>
+            <div class="chart-card">
+              <div class="chart-head">
+                <span class="chart-kicker">GPU</span>
+                <span id="gpu-meta" class="chart-sub">Detecting</span>
               </div>
-              <div class="meter"><div id="bar-ram" class="meter-fill" style="width: 0%"></div></div>
-              <div id="sub-ram" class="hw-sub">Terpakai -- / -- GB · Sisa -- GB</div>
+              <div id="val-gpu-pct" class="chart-value">--%</div>
+              <div id="chart-gpu" class="spark-host"></div>
             </div>
 
-            <div class="hw-tile">
-              <div class="hw-top">
-                <span class="hw-label">GPU</span>
-                <span id="val-provider" class="hw-meta-tag">orion</span>
+            <div class="chart-card">
+              <div class="chart-head">
+                <span class="chart-kicker">Suhu</span>
+                <span id="temp-meta" class="chart-sub">Sensor</span>
               </div>
-              <div id="val-gpu" class="hw-val-sm">Mendeteksi GPU…</div>
-              <div id="sub-tools" class="hw-sub">39 tool · -- memori</div>
-            </div>
-
-            <div class="hw-tile">
-              <div class="hw-top">
-                <span class="hw-label">Disk &amp; Daya</span>
-                <span id="val-batt" class="hw-batt">
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="2" y="7" width="16" height="10" rx="2" />
-                    <line x1="22" y1="11" x2="22" y2="13" />
-                  </svg>
-                  <span id="val-batt-text">AC</span>
-                </span>
-              </div>
-              <div id="val-disk" class="hw-val-sm">-- / -- GB</div>
-              <div id="sub-disk" class="hw-sub">Drive utama</div>
+              <div id="val-temp" class="chart-value">--°</div>
+              <div id="chart-temp" class="spark-host"></div>
             </div>
           </div>
 
-          <!-- Calm Mini Media Strip -->
-          <div id="mini-media" class="mini-media">
-            <div class="mini-media-info">
-              <span id="mini-src" class="src-badge">Media</span>
-              <div class="mini-titles">
-                <div id="mini-title" class="mini-title">Tidak ada media diputar</div>
-                <div id="mini-artist" class="mini-artist">Putar Spotify atau browser untuk lirik live</div>
+          <!-- Unified Memory, VRAM, Disk & Battery Strip -->
+          <div class="mem-ribbon">
+            <div class="mem-top">
+              <div class="mem-title-group">
+                <span class="mem-label">RAM</span>
+                <span id="val-ram-detail" class="mem-nums">-- / -- GB</span>
               </div>
+              <span id="val-ram-free" class="mem-free">Sisa -- GB</span>
             </div>
-            <div class="mini-controls">
-              <button class="mc-btn" data-media="prev" type="button" title="Sebelumnya" aria-label="Lagu sebelumnya">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <div class="mem-track">
+              <div id="bar-ram" class="mem-fill" style="width: 0%"></div>
+            </div>
+            <div class="mem-foot">
+              <span id="val-vram" class="foot-item">VRAM --</span>
+              <span class="foot-dot" aria-hidden="true">·</span>
+              <span id="val-disk" class="foot-item">Disk sisa -- GB</span>
+              <span class="foot-dot" aria-hidden="true">·</span>
+              <span id="val-batt" class="foot-item">Daya AC</span>
+            </div>
+          </div>
+
+          <!-- Minimal Live Now-Playing Bar (clicks smoothly into Media Lyrics) -->
+          <div id="mini-media" class="mini-media">
+            <button id="btn-jump-media" class="mini-media-left" type="button" title="Buka Media & Lirik">
+              <div class="mini-art-box">
+                <img id="mini-art-img" class="art-img hidden" alt="" />
+                <svg id="mini-art-ph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M9 18V5l12-2v13" />
+                  <circle cx="6" cy="18" r="3" />
+                  <circle cx="18" cy="16" r="3" />
+                </svg>
+              </div>
+              <div class="mini-copy">
+                <div id="mini-title" class="mini-title">Tidak ada media aktif</div>
+                <div id="mini-sub" class="mini-sub">Putar Spotify atau browser untuk lirik</div>
+              </div>
+            </button>
+            <div class="mini-actions">
+              <button class="m-ic" data-media="prev" type="button" aria-label="Sebelumnya">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="19 20 9 12 19 4 19 20" />
                   <line x1="5" y1="19" x2="5" y2="5" />
                 </svg>
               </button>
-              <button id="mini-play-btn" class="mc-btn play" data-media="play_pause" type="button" title="Play / Pause" aria-label="Play atau Pause">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+              <button id="mini-play-btn" class="m-ic play" data-media="play_pause" type="button" aria-label="Play atau Pause">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor">
                   <polygon points="6 4 20 12 6 20 6 4" />
                 </svg>
               </button>
-              <button class="mc-btn" data-media="next" type="button" title="Berikutnya" aria-label="Lagu berikutnya">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <button class="m-ic" data-media="next" type="button" aria-label="Berikutnya">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="5 4 15 12 5 20 5 4" />
                   <line x1="19" y1="5" x2="19" y2="19" />
                 </svg>
               </button>
-              <button id="btn-jump-lyrics" class="mc-lyrics" type="button" title="Buka lirik">Lirik</button>
             </div>
           </div>
 
-          <!-- 2x3 Control Grid -->
-          <div class="ctrl-grid">
-            <button id="btn-open-pill" class="ctrl-btn primary" type="button">
-              <span class="ctrl-title">Command Center</span>
-              <span id="kbd-shortcut" class="ctrl-chip">2×Ctrl</span>
-            </button>
-
-            <button id="btn-toggle-omega" class="ctrl-btn" type="button">
-              <span class="ctrl-title">Mode Otonom</span>
-              <span id="pill-omega" class="ctrl-chip">Off</span>
-            </button>
-
-            <button id="btn-toggle-privacy" class="ctrl-btn" type="button">
-              <span class="ctrl-title">Auto-Privacy</span>
-              <span id="pill-privacy" class="ctrl-chip on">On</span>
-            </button>
-
-            <button id="btn-toggle-voice" class="ctrl-btn" type="button" title="Ganti Push-to-Talk atau Full Mic">
-              <span class="ctrl-title">Voice Mic</span>
-              <span id="pill-voice" class="ctrl-chip">PTT</span>
-            </button>
-
-            <button id="btn-settings" class="ctrl-btn" type="button">
-              <span class="ctrl-title">Console Control</span>
-              <span class="ctrl-icon-muted" aria-hidden="true">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-                  <circle cx="12" cy="12" r="3" />
-                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          <!-- Apple Control Center-Inspired Tactile Control Dock -->
+          <div class="control-dock">
+            <div class="dock-primary-row">
+              <button id="btn-open-pill" class="dock-cta" type="button">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="4 17 10 11 4 5" />
+                  <line x1="12" y1="19" x2="20" y2="19" />
                 </svg>
-              </span>
-            </button>
+                <span>Command Center</span>
+                <span id="kbd-shortcut" class="cta-kbd">2×Ctrl</span>
+              </button>
 
-            <button id="btn-emergency-stop" class="ctrl-btn danger" type="button" title="Emergency Stop (Ctrl+Alt+O / Esc 2×)">
-              <span class="ctrl-title">Stop Darurat</span>
-              <span class="ctrl-chip danger-chip">Esc×2</span>
-            </button>
-          </div>
+              <button id="btn-emergency-stop" class="dock-stop" type="button" title="Stop Darurat (Ctrl+Alt+O / Esc 2×)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="6" y="6" width="12" height="12" rx="2.5" />
+                </svg>
+                <span>Stop</span>
+              </button>
+            </div>
 
-          <!-- Snooze Strip -->
-          <div class="snooze-bar">
-            <span class="snooze-tag">Snooze</span>
-            <div class="snooze-pills">
-              <button class="snooze-btn" data-mins="5" type="button">5m</button>
-              <button class="snooze-btn" data-mins="15" type="button">15m</button>
-              <button class="snooze-btn" data-mins="30" type="button">30m</button>
-              <button class="snooze-btn" data-mins="60" type="button">1j</button>
-              <button class="snooze-btn" data-mins="120" type="button">2j</button>
-              <button id="btn-clear-snooze" class="snooze-btn off-btn hidden" type="button">Off</button>
+            <div class="dock-tiles">
+              <button id="btn-toggle-omega" class="sq-tile" type="button" title="Mode Otonom Penuh (39 Tool)">
+                <span class="sq-dot" aria-hidden="true"></span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+                </svg>
+                <span class="sq-label">Otonom</span>
+              </button>
+
+              <button id="btn-toggle-privacy" class="sq-tile active-sage" type="button" title="Auto-Privacy Protect">
+                <span class="sq-dot" aria-hidden="true"></span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+                <span class="sq-label">Privasi</span>
+              </button>
+
+              <button id="btn-toggle-voice" class="sq-tile" type="button" title="Klik untuk ganti Push-to-Talk vs Full Mic">
+                <span class="sq-dot" aria-hidden="true"></span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10v2a7 7 0 0 0 14 0v-2" />
+                  <line x1="12" y1="19" x2="12" y2="22" />
+                </svg>
+                <span id="lbl-voice" class="sq-label">Mic · PTT</span>
+              </button>
+
+              <button id="btn-settings" class="sq-tile" type="button" title="Buka Orion Console Control">
+                <span class="sq-dot" aria-hidden="true"></span>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14" />
+                  <line x1="4" y1="10" x2="4" y2="3" />
+                  <line x1="12" y1="21" x2="12" y2="12" />
+                  <line x1="12" y1="8" x2="12" y2="3" />
+                  <line x1="20" y1="21" x2="20" y2="16" />
+                  <line x1="20" y1="12" x2="20" y2="3" />
+                  <line x1="2" y1="14" x2="6" y2="14" />
+                  <line x1="10" y1="8" x2="14" y2="8" />
+                  <line x1="18" y1="16" x2="22" y2="16" />
+                </svg>
+                <span class="sq-label">Console</span>
+              </button>
             </div>
           </div>
         </div>
 
-        <!-- TAB 2: MEDIA & SYNCED LYRICS -->
-        <div id="panel-music" class="tab-panel hidden">
-          <div class="music-hero">
-            <div class="music-meta-top">
-              <span id="mus-source" class="src-badge">Spotify / OS</span>
-              <span id="mus-state" class="mus-state">Idle</span>
+        <!-- ================= TAB 2: MEDIA & PRECISION SYNCED LYRICS ================= -->
+        <div id="panel-media" class="tab-panel hidden">
+          <div class="media-header">
+            <div class="cover-wrap">
+              <img id="mus-art-img" class="cover-img hidden" alt="" />
+              <svg id="mus-art-ph" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <circle cx="12" cy="12" r="2.5" />
+              </svg>
             </div>
-            <div id="mus-title" class="mus-title">Belum ada lagu diputar</div>
-            <div id="mus-artist" class="mus-artist">Buka Spotify, YouTube Music, atau cari lirik di bawah</div>
 
-            <div class="progress-wrap">
+            <div class="media-info">
+              <div id="mus-title" class="media-title">Belum ada lagu diputar</div>
+              <div id="mus-sub" class="media-sub">Spotify · YouTube Music · OS Media</div>
+            </div>
+
+            <div class="media-tools">
+              <button id="btn-toggle-lyric-search" class="m-ic" type="button" title="Cari lirik manual" aria-label="Cari lirik">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="7" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </button>
+              <button id="btn-refresh-lyrics" class="m-ic" type="button" title="Sinkronkan ulang" aria-label="Sinkronkan ulang">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="23 4 23 10 17 10" />
+                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Hidden-by-default manual lyric search drawer -->
+          <form id="lyrics-search-form" class="inline-search hidden">
+            <input
+              id="lyrics-query"
+              class="clean-input"
+              type="text"
+              placeholder="Artis - Judul lagu (mis. Coldplay - Yellow)…"
+              autocomplete="off"
+            />
+            <button class="clean-submit" type="submit">Cari</button>
+          </form>
+
+          <!-- Clean Scrubber + Centered Transport -->
+          <div class="player-strip">
+            <div class="scrubber-row">
               <span id="mus-pos" class="time-num">00:00</span>
-              <div class="progress-track">
-                <div id="mus-bar" class="progress-fill" style="width: 0%"></div>
+              <div class="scrubber-track">
+                <div id="mus-bar" class="scrubber-fill" style="width: 0%"></div>
               </div>
               <span id="mus-dur" class="time-num">00:00</span>
             </div>
 
-            <div class="transport-row">
-              <button class="tr-btn" data-media="volume_down" type="button" title="Volume turun" aria-label="Volume turun">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <div class="transport-bar">
+              <button class="tr-ic" data-media="volume_down" type="button" title="Volume turun" aria-label="Volume turun">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
                   <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
                 </svg>
               </button>
-              <button class="tr-btn" data-media="prev" type="button" title="Sebelumnya" aria-label="Sebelumnya">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <button class="tr-ic" data-media="prev" type="button" title="Sebelumnya" aria-label="Sebelumnya">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="19 20 9 12 19 4 19 20" />
                   <line x1="5" y1="19" x2="5" y2="5" />
                 </svg>
               </button>
-              <button id="mus-play-btn" class="tr-btn main" data-media="play_pause" type="button" title="Play / Pause" aria-label="Play atau Pause">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+              <button id="mus-play-btn" class="tr-play" data-media="play_pause" type="button" title="Play / Pause" aria-label="Play atau Pause">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
                   <polygon points="6 4 20 12 6 20 6 4" />
                 </svg>
               </button>
-              <button class="tr-btn" data-media="next" type="button" title="Berikutnya" aria-label="Berikutnya">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <button class="tr-ic" data-media="next" type="button" title="Berikutnya" aria-label="Berikutnya">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="5 4 15 12 5 20 5 4" />
                   <line x1="19" y1="5" x2="19" y2="19" />
                 </svg>
               </button>
-              <button class="tr-btn" data-media="volume_up" type="button" title="Volume naik" aria-label="Volume naik">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <button class="tr-ic" data-media="volume_up" type="button" title="Volume naik" aria-label="Volume naik">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
                   <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
                   <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
                 </svg>
               </button>
-              <button id="btn-refresh-lyrics" class="tr-btn sync" type="button" title="Sinkronkan ulang">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="23 4 23 10 17 10" />
-                  <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" />
-                </svg>
-                <span>Sync</span>
-              </button>
             </div>
           </div>
 
-          <form id="lyrics-search-form" class="inline-form">
-            <input
-              id="lyrics-query"
-              class="notch-input"
-              type="text"
-              placeholder="Cari lirik manual (mis. Coldplay - Yellow)…"
-              autocomplete="off"
-            />
-            <button class="notch-action-btn" type="submit">Cari</button>
-          </form>
-
-          <div class="lyrics-box">
-            <div class="lyrics-head">
-              <span id="lyrics-caption">Lirik · LRCLIB</span>
-              <span id="lyrics-mode-badge" class="lyrics-badge">Siap</span>
+          <!-- Precision Cinema Synced Lyrics Stage (Apple Music Depth Choreography) -->
+          <div class="lyrics-stage-wrap">
+            <div class="lyrics-meta-line">
+              <span id="lyrics-caption">Lirik Tersinkronisasi</span>
+              <span id="lyrics-mode-badge" class="lyrics-tag">LRCLIB</span>
             </div>
-            <div id="lyrics-viewport" class="lyrics-viewport">
-              <div class="lyrics-empty">Putar musik di Spotify atau browser untuk menampilkan lirik tersinkronisasi secara otomatis.</div>
+            <div id="lyrics-viewport" class="lyrics-stage">
+              <div class="lyrics-empty">Putar musik di Spotify atau browser untuk menampilkan lirik yang mengalir presisi mengikuti alunan lagu.</div>
             </div>
           </div>
         </div>
 
-        <!-- TAB 3: CUACA & SISTEM -->
+        <!-- ================= TAB 3: CUACA ANIMATIF & UTILITAS PENTING ================= -->
         <div id="panel-weather" class="tab-panel hidden">
-          <div class="wx-card">
-            <div class="wx-top">
-              <div>
-                <div id="wx-city" class="wx-city">Mendeteksi lokasi…</div>
-                <div id="wx-cond" class="wx-cond">Memuat cuaca…</div>
+          <!-- Living Real-Time Atmospheric Weather Canvas -->
+          <div class="wx-hero">
+            <div id="wx-scene-host" class="wx-scene-host" aria-hidden="true"></div>
+            <div class="wx-overlay">
+              <div class="wx-overlay-top">
+                <div class="wx-loc-group">
+                  <span id="wx-city" class="wx-city">Mendeteksi lokasi…</span>
+                  <span id="wx-cond" class="wx-cond">Memuat cuaca…</span>
+                </div>
+                <button id="btn-edit-city" class="wx-loc-btn" type="button" title="Ubah kota" aria-label="Ubah kota">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z" />
+                    <circle cx="12" cy="10" r="3" />
+                  </svg>
+                </button>
               </div>
-              <div id="wx-big-temp" class="wx-big-temp">--°C</div>
-            </div>
-            <div class="wx-stats">
-              <span id="wx-feels">Terasa --°C</span>
-              <span id="wx-hum">Lembap --%</span>
-              <span id="wx-wind">Angin -- km/j</span>
+
+              <div class="wx-overlay-bottom">
+                <div id="wx-big-temp" class="wx-big-temp">--°</div>
+                <div class="wx-metrics">
+                  <span id="wx-feels">Terasa --°</span>
+                  <span id="wx-hum">Lembap --%</span>
+                  <span id="wx-wind">Angin -- km/j</span>
+                </div>
+              </div>
             </div>
           </div>
 
-          <form id="city-form" class="inline-form">
+          <!-- Collapsible City Switcher -->
+          <form id="city-form" class="inline-search hidden">
             <input
               id="city-input"
-              class="notch-input"
+              class="clean-input"
               type="text"
-              placeholder="Ganti kota (mis. Bandung, Tokyo, London)…"
+              placeholder="Nama kota (mis. Bandung, Tokyo, London)…"
               autocomplete="off"
             />
-            <button class="notch-action-btn" type="submit">Cek</button>
-            <button id="btn-city-auto" class="notch-action-btn ghost" type="button" title="Deteksi otomatis">Auto</button>
+            <button class="clean-submit" type="submit">Cek</button>
+            <button id="btn-city-auto" class="clean-submit ghost" type="button">Auto</button>
           </form>
 
+          <!-- 4-Day Forecast Strip with Vector Icons -->
           <div id="wx-days" class="wx-days"></div>
 
-          <div class="ops-section">
-            <div class="ops-title">Utilitas Desktop</div>
-            <div class="ops-grid">
-              <button class="ops-btn" data-op="clear_temp_files" type="button">Bersihkan Temp &gt;24j</button>
-              <button class="ops-btn" data-op="flush_dns" type="button">Flush DNS Cache</button>
-              <button class="ops-btn" data-op="toggle_dark_mode" type="button">Toggle Mode Gelap OS</button>
-              <button id="btn-allow-5m" class="ops-btn" type="button">Izinkan Layar 5m</button>
-              <button id="btn-toggle-cursor" class="ops-btn" type="button">
-                <span>AI Cursor</span>
-                <span id="pill-cursor" class="mini-chip off">Off</span>
-              </button>
-              <button class="ops-btn danger" data-op="lock_screen" type="button">Kunci Layar</button>
+          <!-- Curated Essential Desktop Utilities ONLY -->
+          <div class="utils-section">
+            <div class="utils-head">Utilitas Desktop</div>
+
+            <div class="utils-list">
+              <!-- Essential 1: Turn On/Off Orion Cursor (Tactile Switch) -->
+              <div class="util-row">
+                <div class="util-left">
+                  <span class="util-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="m4 4 7.07 17 2.51-7.39L21 11.07 4 4Z" />
+                    </svg>
+                  </span>
+                  <div class="util-copy">
+                    <span class="util-name">Orion Cursor</span>
+                    <span class="util-desc">Kursor pendamping click-through</span>
+                  </div>
+                </div>
+                <button
+                  id="btn-toggle-cursor"
+                  class="switch-btn"
+                  type="button"
+                  role="switch"
+                  aria-checked="false"
+                  aria-label="Turn on or off Orion Cursor"
+                >
+                  <span class="switch-knob"></span>
+                </button>
+              </div>
+
+              <!-- Essential 2, 3, 4: Task Manager + Tema OS + Kunci Layar -->
+              <div class="util-actions-row">
+                <button class="util-action primary" data-op="open_task_manager" type="button">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+                  </svg>
+                  <span>Task Manager</span>
+                </button>
+
+                <button class="util-action" data-op="toggle_dark_mode" type="button" title="Ubah Mode Gelap / Terang Windows">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 3v18" />
+                    <path d="M12 8a4 4 0 0 1 0 8" fill="currentColor" stroke="none" />
+                  </svg>
+                  <span>Tema OS</span>
+                </button>
+
+                <button class="util-action danger" data-op="lock_screen" type="button" title="Kunci Layar Windows">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="4" y="11" width="16" height="10" rx="2" />
+                    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                  </svg>
+                  <span>Kunci</span>
+                </button>
+              </div>
             </div>
+
             <div id="ops-toast" class="ops-toast hidden"></div>
           </div>
         </div>

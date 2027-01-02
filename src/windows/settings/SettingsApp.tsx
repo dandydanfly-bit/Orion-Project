@@ -21,11 +21,11 @@ import { applyTheme } from "../../lib/theme";
 type TabId = "general" | "providers" | "screen_voice" | "privacy";
 
 const CURSOR_COLORS = [
-  { name: "Nordic Slate", value: "#5b7996" },
-  { name: "Warm Stone", value: "#7a818f" },
-  { name: "Muted Sage", value: "#4da37a" },
-  { name: "Brushed Brass", value: "#9e7d47" },
-  { name: "Terracotta", value: "#9c5c5c" },
+  { name: "Mineral Teal", value: "#6aa6a0" },
+  { name: "Warm Stone", value: "#98979e" },
+  { name: "Botanical Sage", value: "#5eb387" },
+  { name: "Warm Amber", value: "#d4956a" },
+  { name: "Terracotta", value: "#cf6363" },
 ];
 
 const SWARM_AGENTS = [
@@ -539,7 +539,7 @@ export function SettingsApp() {
               border: "1px solid var(--ui-border)",
             }}
           >
-            <span className="text-[10.5px] font-semibold tracking-tight">Orion 5.1</span>
+            <span className="text-[10.5px] font-semibold tracking-tight">Orion 5.2</span>
             <span className="orion-tertiary text-[9.5px] font-mono">
               {prefs?.theme ?? "auto"}
             </span>

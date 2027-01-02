@@ -159,6 +159,11 @@ export interface LiveTelemetrySnapshot {
   ram_total_gb: number;
   ram_used_pct: number;
   gpu_name?: string | null;
+  gpu_pct?: number | null;
+  gpu_temp_c?: number | null;
+  sys_temp_c?: number | null;
+  vram_used_gb?: number | null;
+  vram_total_gb?: number | null;
   disk_free_gb: number;
   disk_total_gb: number;
   battery_pct?: number | null;
@@ -185,6 +190,7 @@ export interface NowPlayingSnapshot {
   source: string;
   position_secs: number;
   duration_secs: number;
+  artwork_data_url?: string | null;
 }
 
 export interface LyricsResult {

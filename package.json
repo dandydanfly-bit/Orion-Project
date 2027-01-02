@@ -1,8 +1,8 @@
 {
   "name": "orion",
   "private": true,
-  "version": "5.1.0",
-  "description": "Orion — Calm Autonomous Desktop Companion & Dynamic Notch",
+  "version": "5.2.0",
+  "description": "Orion — Interactive Studio-Grade Desktop Companion & Dynamic Notch",
   "type": "module",
   "scripts": {
     "dev": "vite",

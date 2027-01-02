@@ -2,6 +2,8 @@
 //! Strictly read-only & local: scans OS/CPU/RAM/Disk/GPU and probes ONLY localhost AI servers
 //! (`Ollama`, `LM Studio`, `LocalAI`, `Jan`, `vLLM`, `llama.cpp`) with tight timeouts.
 
+pub mod sensors;
+
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

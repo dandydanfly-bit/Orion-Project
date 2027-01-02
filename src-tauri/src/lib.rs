@@ -124,9 +124,9 @@ fn position_status_dot_with_size(app: &AppHandle, pos: DotPosition, expanded: bo
         return;
     };
     let (w, h) = if expanded {
-        (456.0, 540.0)
+        (472.0, 560.0)
     } else {
-        (276.0, 34.0)
+        (284.0, 34.0)
     };
     let _ = win.set_size(LogicalSize::new(w, h));
     if let Ok(Some(monitor)) = win.current_monitor() {
@@ -1598,6 +1598,11 @@ struct LiveTelemetrySnapshot {
     ram_total_gb: f64,
     ram_used_pct: f64,
     gpu_name: Option<String>,
+    gpu_pct: Option<f32>,
+    gpu_temp_c: Option<f32>,
+    sys_temp_c: Option<f32>,
+    vram_used_gb: Option<f64>,
+    vram_total_gb: Option<f64>,
     disk_free_gb: f64,
     disk_total_gb: f64,
     battery_pct: Option<u8>,
@@ -1615,8 +1620,30 @@ struct LiveTelemetrySnapshot {
     auto_privacy_protect: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+struct HardwareSample {
+    cpu_pct: f32,
+    cpu_brand: String,
+    cpu_cores: usize,
+    ram_used_gb: f64,
+    ram_free_gb: f64,
+    ram_total_gb: f64,
+    ram_used_pct: f64,
+    gpu_name: Option<String>,
+    gpu_pct: Option<f32>,
+    gpu_temp_c: Option<f32>,
+    sys_temp_c: Option<f32>,
+    vram_used_gb: Option<f64>,
+    vram_total_gb: Option<f64>,
+    disk_free_gb: f64,
+    disk_total_gb: f64,
+    battery_pct: Option<u8>,
+    battery_charging: bool,
+}
+
 struct PersistentTelemetrySampler {
     sys: sysinfo::System,
+    sensors: crate::system::sensors::NativeSensorMonitor,
     cpu_brand: String,
     cpu_cores: usize,
     gpu_name: Option<String>,
@@ -1635,6 +1662,7 @@ impl PersistentTelemetrySampler {
         );
         sys.refresh_cpu_list(CpuRefreshKind::nothing());
         sys.refresh_cpu_usage();
+        let sensors = crate::system::sensors::NativeSensorMonitor::new();
         std::thread::sleep(std::time::Duration::from_millis(60));
         sys.refresh_cpu_usage();
         sys.refresh_memory();
@@ -1662,6 +1690,7 @@ impl PersistentTelemetrySampler {
 
         Self {
             sys,
+            sensors,
             cpu_brand,
             cpu_cores,
             gpu_name,
@@ -1671,23 +1700,7 @@ impl PersistentTelemetrySampler {
         }
     }
 
-    #[allow(clippy::type_complexity)]
-    fn sample(
-        &mut self,
-    ) -> (
-        f32,
-        String,
-        usize,
-        f64,
-        f64,
-        f64,
-        f64,
-        Option<String>,
-        f64,
-        f64,
-        Option<u8>,
-        bool,
-    ) {
+    fn sample(&mut self) -> HardwareSample {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
 
@@ -1702,31 +1715,38 @@ impl PersistentTelemetrySampler {
             self.last_disk_check = std::time::Instant::now();
         }
 
-        let cpu = (self.sys.global_cpu_usage() * 10.0).round() / 10.0;
-        let used = ((self.sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
-        let total = ((self.sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
-        let free = ((total - used).max(0.0) * 10.0).round() / 10.0;
-        let pct = if total > 0.0 {
-            ((used / total) * 1000.0).round() / 10.0
+        let cpu_pct = (self.sys.global_cpu_usage() * 10.0).round() / 10.0;
+        let ram_used_gb = ((self.sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        let ram_total_gb =
+            ((self.sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        let ram_free_gb = ((ram_total_gb - ram_used_gb).max(0.0) * 10.0).round() / 10.0;
+        let ram_used_pct = if ram_total_gb > 0.0 {
+            ((ram_used_gb / ram_total_gb) * 1000.0).round() / 10.0
         } else {
             0.0
         };
         let (battery_pct, battery_charging) = agent::tools::get_battery_cached_os();
+        let sr = self.sensors.sample();
 
-        (
-            cpu,
-            self.cpu_brand.clone(),
-            self.cpu_cores,
-            used,
-            free,
-            total,
-            pct,
-            self.gpu_name.clone(),
-            self.disk_free_gb,
-            self.disk_total_gb,
+        HardwareSample {
+            cpu_pct,
+            cpu_brand: self.cpu_brand.clone(),
+            cpu_cores: self.cpu_cores,
+            ram_used_gb,
+            ram_free_gb,
+            ram_total_gb,
+            ram_used_pct,
+            gpu_name: self.gpu_name.clone(),
+            gpu_pct: sr.gpu_pct,
+            gpu_temp_c: sr.gpu_temp_c,
+            sys_temp_c: sr.sys_temp_c,
+            vram_used_gb: sr.vram_used_gb,
+            vram_total_gb: sr.vram_total_gb,
+            disk_free_gb: self.disk_free_gb,
+            disk_total_gb: self.disk_total_gb,
             battery_pct,
             battery_charging,
-        )
+        }
     }
 }
 
@@ -1782,54 +1802,29 @@ async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetryS
         TELEMETRY_SAMPLER
             .lock()
             .map(|mut s| s.sample())
-            .unwrap_or_else(|_| {
-                (
-                    0.0,
-                    "CPU".to_string(),
-                    1,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    None,
-                    0.0,
-                    0.0,
-                    None,
-                    false,
-                )
-            })
+            .unwrap_or_default()
     })
     .await
-    .unwrap_or_else(|_| {
-        (
-            0.0,
-            "CPU".to_string(),
-            1,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            None,
-            0.0,
-            0.0,
-            None,
-            false,
-        )
-    });
+    .unwrap_or_default();
 
     Ok(LiveTelemetrySnapshot {
-        cpu_pct: hw.0,
-        cpu_brand: hw.1,
-        cpu_cores: hw.2,
-        ram_used_gb: hw.3,
-        ram_free_gb: hw.4,
-        ram_total_gb: hw.5,
-        ram_used_pct: hw.6,
-        gpu_name: hw.7,
-        disk_free_gb: hw.8,
-        disk_total_gb: hw.9,
-        battery_pct: hw.10,
-        battery_charging: hw.11,
+        cpu_pct: hw.cpu_pct,
+        cpu_brand: hw.cpu_brand,
+        cpu_cores: hw.cpu_cores,
+        ram_used_gb: hw.ram_used_gb,
+        ram_free_gb: hw.ram_free_gb,
+        ram_total_gb: hw.ram_total_gb,
+        ram_used_pct: hw.ram_used_pct,
+        gpu_name: hw.gpu_name,
+        gpu_pct: hw.gpu_pct,
+        gpu_temp_c: hw.gpu_temp_c,
+        sys_temp_c: hw.sys_temp_c,
+        vram_used_gb: hw.vram_used_gb,
+        vram_total_gb: hw.vram_total_gb,
+        disk_free_gb: hw.disk_free_gb,
+        disk_total_gb: hw.disk_total_gb,
+        battery_pct: hw.battery_pct,
+        battery_charging: hw.battery_charging,
         active_provider_id,
         active_provider_label,
         active_model,
@@ -1910,6 +1905,7 @@ async fn run_quick_system_op(op: String, value: Option<String>) -> Result<String
             | "clear_temp_files"
             | "toggle_dark_mode"
             | "lock_screen"
+            | "open_task_manager"
             | "set_brightness"
             | "set_volume"
             | "open_settings"
@@ -3702,7 +3698,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("Orion v5.1 — Autonomous Desktop Companion")
+        .tooltip("Orion v5.2 — Autonomous Desktop Companion")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
