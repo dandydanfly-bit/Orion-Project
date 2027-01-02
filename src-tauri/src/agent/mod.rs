@@ -2576,12 +2576,37 @@ pub fn execute_action_with_options(
         }
         AgentAction::ClickYoutubeHomeVideo { index } => click_youtube_home_video_os(*index),
         AgentAction::OpenApp { app, args } => {
+            let resolved_args: Vec<String> = args
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|arg| {
+                    let t = arg.trim();
+                    if t.starts_with('-')
+                        || t.starts_with("http://")
+                        || t.starts_with("https://")
+                    {
+                        arg.clone()
+                    } else if t.contains('\\')
+                        || t.contains('/')
+                        || t.starts_with('~')
+                        || t.contains('%')
+                        || t.to_ascii_lowercase().starts_with("desktop")
+                        || t.to_ascii_lowercase().starts_with("documents")
+                        || t.to_ascii_lowercase().starts_with("downloads")
+                    {
+                        resolve_user_path(t)
+                    } else {
+                        arg.clone()
+                    }
+                })
+                .collect();
             if assist_mode {
                 run_preserving_foreground(|| {
-                    open_app_os(app, args.as_deref().unwrap_or(&[]), full_access_mode)
+                    open_app_os(app, &resolved_args, full_access_mode)
                 })
             } else {
-                open_app_os(app, args.as_deref().unwrap_or(&[]), full_access_mode)
+                open_app_os(app, &resolved_args, full_access_mode)
             }
         }
         AgentAction::SearchWallpaper {
@@ -3407,15 +3432,16 @@ fn open_app_os(app: &str, args: &[String], full_access_mode: bool) -> Result<Str
         }
     }
 
-    // 4. Known Windows URI protocol fallback (e.g. whatsapp:)
-    if lower == "whatsapp"
+    // 4. Known Windows URI protocol fallback (e.g. whatsapp:, spotify:)
+    if (lower == "whatsapp" || lower == "spotify")
         && std::process::Command::new("powershell")
             .creation_flags(CREATE_NO_WINDOW)
-            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Process 'whatsapp:'"])
+            .env("ORION_URI_PROTO", format!("{lower}:"))
+            .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Process $env:ORION_URI_PROTO"])
             .spawn()
             .is_ok()
     {
-        return Ok("Aplikasi WhatsApp dibuka via protokol Windows.".to_string());
+        return Ok(format!("Aplikasi '{clean}' dibuka via protokol Windows."));
     }
 
     // 5. Final fallback: Start-Process via env var (zero shell injection).

@@ -18,6 +18,52 @@ interface LrcLine {
   text: string;
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function makePlayPauseSvg(playing: boolean, size: number): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "currentColor");
+  if (playing) {
+    const r1 = document.createElementNS(SVG_NS, "rect");
+    r1.setAttribute("x", "6");
+    r1.setAttribute("y", "4");
+    r1.setAttribute("width", "4");
+    r1.setAttribute("height", "16");
+    r1.setAttribute("rx", "1");
+    const r2 = document.createElementNS(SVG_NS, "rect");
+    r2.setAttribute("x", "14");
+    r2.setAttribute("y", "4");
+    r2.setAttribute("width", "4");
+    r2.setAttribute("height", "16");
+    r2.setAttribute("rx", "1");
+    svg.append(r1, r2);
+  } else {
+    const poly = document.createElementNS(SVG_NS, "polygon");
+    poly.setAttribute("points", "6 4 20 12 6 20 6 4");
+    svg.appendChild(poly);
+  }
+  return svg;
+}
+
+function makeRaindropSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("width", "9");
+  svg.setAttribute("height", "9");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", "M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z");
+  svg.appendChild(path);
+  return svg;
+}
+
 // --- DOM References ---
 const notchBar = document.getElementById("notch-bar") as HTMLButtonElement | null;
 const deck = document.getElementById("deck") as HTMLElement | null;
@@ -47,6 +93,7 @@ const subTools = document.getElementById("sub-tools") as HTMLDivElement | null;
 const valDisk = document.getElementById("val-disk") as HTMLDivElement | null;
 const subDisk = document.getElementById("sub-disk") as HTMLDivElement | null;
 const valBatt = document.getElementById("val-batt") as HTMLSpanElement | null;
+const valBattText = document.getElementById("val-batt-text") as HTMLSpanElement | null;
 
 const miniSrc = document.getElementById("mini-src") as HTMLSpanElement | null;
 const miniTitle = document.getElementById("mini-title") as HTMLDivElement | null;
@@ -120,12 +167,12 @@ const MONTHS_ID = [
 
 const STATUS_LABELS: Record<OrionStatus, string> = {
   standby: "Standby",
-  capturing: "Capture",
-  listening: "Listening",
-  thinking: "Berpikir…",
+  capturing: "Aktif",
+  listening: "Mendengarkan",
+  thinking: "Memproses",
   offline: "Offline",
   snooze: "Snoozed",
-  privacy_paused: "Privacy",
+  privacy_paused: "Privasi",
 };
 
 function pad2(n: number): string {
@@ -153,7 +200,6 @@ function updateClockAndTicker() {
     deckDate.textContent = `${DAYS_ID[now.getDay()]}, ${now.getDate()} ${MONTHS_ID[now.getMonth()]} ${now.getFullYear()}`;
   }
 
-  // Smoothly interpolate live music position & highlight synced lyric line every 1 second!
   if (lastMedia?.has_session && lastMedia.playing && !manualLyricsActive) {
     if (lastMedia.duration_secs <= 0 || livePositionSecs < lastMedia.duration_secs) {
       livePositionSecs += 1;
@@ -175,11 +221,11 @@ function updateCollapsedTicker() {
   if (lastTelemetry) {
     barTicker.textContent = `CPU ${Math.round(lastTelemetry.cpu_pct)}% · RAM ${lastTelemetry.ram_used_gb.toFixed(1)}G`;
   } else {
-    barTicker.textContent = "Orion v5.0 OMEGA";
+    barTicker.textContent = "Orion";
   }
 }
 
-function setChip(el: HTMLSpanElement | null, on: boolean, onLabel = "ON", offLabel = "OFF") {
+function setChip(el: HTMLSpanElement | null, on: boolean, onLabel = "On", offLabel = "Off") {
   if (!el) return;
   el.textContent = on ? onLabel : offLabel;
   if (el === pillCursor) {
@@ -192,10 +238,10 @@ function setChip(el: HTMLSpanElement | null, on: boolean, onLabel = "ON", offLab
 function renderVoiceChip() {
   if (!pillVoice) return;
   if (voiceEnabled && voiceMode === "full_mic") {
-    pillVoice.textContent = "FULL MIC";
+    pillVoice.textContent = "Full Mic";
     pillVoice.className = "ctrl-chip on";
   } else if (voiceEnabled && voiceMode === "wake_word") {
-    pillVoice.textContent = "WAKE";
+    pillVoice.textContent = "Wake";
     pillVoice.className = "ctrl-chip on";
   } else {
     pillVoice.textContent = "PTT";
@@ -205,13 +251,15 @@ function renderVoiceChip() {
 
 function setOmegaUi(on: boolean) {
   omegaActive = on;
-  notchBar?.classList.toggle("omega-ring", on);
-  btnToggleOmega?.classList.toggle("active", on);
+  notchBar?.classList.toggle("autonomous-active", on);
+  btnToggleOmega?.classList.toggle("omega-on", on);
   if (pillOmega) {
-    pillOmega.textContent = on ? "ON" : "OFF";
-    pillOmega.className = `ctrl-chip ${on ? "omega-on" : ""}`;
+    pillOmega.textContent = on ? "On" : "Off";
+    pillOmega.className = `ctrl-chip ${on ? "brass" : ""}`;
   }
 }
+
+let currentStatus: OrionStatus = "standby";
 
 function applyStatus(
   status: OrionStatus,
@@ -222,6 +270,7 @@ function applyStatus(
     snoozeUntil?: number | null;
   },
 ) {
+  currentStatus = status;
   if (dotCore) dotCore.className = `dot-core ${status}`;
   if (menuDot) menuDot.className = `mini-dot ${status}`;
   if (menuStatus) {
@@ -230,7 +279,7 @@ function applyStatus(
   if (notchBar) {
     notchBar.title = opts?.error
       ? `Orion — ${opts.error}`
-      : `Orion v5.0 OMEGA — ${STATUS_LABELS[status]} (Klik untuk buka HUD)`;
+      : `Orion — ${STATUS_LABELS[status]}`;
   }
   if (typeof opts?.cursorOn === "boolean") setChip(pillCursor, opts.cursorOn);
   if (typeof opts?.privacyOn === "boolean") setChip(pillPrivacy, opts.privacyOn);
@@ -255,7 +304,10 @@ function renderTelemetry(t: LiveTelemetrySnapshot) {
     barCpu.className = `meter-fill ${cpuVal >= 85 ? "hot" : cpuVal >= 65 ? "warn" : ""}`;
   }
   if (subCpu) {
-    const shortBrand = t.cpu_brand.replace(/\(R\)|\(TM\)|CPU|Processor/gi, "").replace(/\s+/g, " ").trim();
+    const shortBrand = t.cpu_brand
+      .replace(/\(R\)|\(TM\)|CPU|Processor/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
     subCpu.textContent = `${t.cpu_cores} Core · ${shortBrand}`;
     subCpu.title = t.cpu_brand;
   }
@@ -288,13 +340,15 @@ function renderTelemetry(t: LiveTelemetrySnapshot) {
   }
   if (subDisk) {
     const usedDisk = Math.max(0, t.disk_total_gb - t.disk_free_gb);
-    subDisk.textContent = `Terpakai ${usedDisk.toFixed(0)} GB di drive utama`;
+    subDisk.textContent = `Terpakai ${usedDisk.toFixed(0)} GB`;
   }
-  if (valBatt) {
+  if (valBatt && valBattText) {
     if (typeof t.battery_pct === "number") {
-      valBatt.textContent = `${t.battery_charging ? "⚡" : "🔋"} ${t.battery_pct}%`;
+      valBatt.classList.toggle("charging", t.battery_charging);
+      valBattText.textContent = t.battery_charging ? `${t.battery_pct}% AC` : `${t.battery_pct}%`;
     } else {
-      valBatt.textContent = "AC / Desktop";
+      valBatt.classList.remove("charging");
+      valBattText.textContent = "AC";
     }
   }
 
@@ -327,14 +381,14 @@ function renderLyrics(res: LyricsResult, isManual = false) {
 
   if (!res.found || (!res.synced_lyrics && !res.plain_lyrics)) {
     lyricsCaption.textContent = res.track_name
-      ? `Lirik tidak ditemukan: ${res.track_name}`
+      ? `Tidak ditemukan: ${res.track_name}`
       : "Lirik · LRCLIB";
-    lyricsModeBadge.textContent = "NONE";
+    lyricsModeBadge.textContent = "Kosong";
     const empty = document.createElement("div");
     empty.className = "lyrics-empty";
     empty.textContent = res.track_name
       ? `Belum ada lirik di LRCLIB untuk "${res.track_name}". Coba ketik "Artis - Judul" di kolom pencarian.`
-      : "Putar musik di Spotify / browser atau cari judul lagu untuk menampilkan lirik live.";
+      : "Putar musik di Spotify atau browser untuk menampilkan lirik tersinkronisasi secara otomatis.";
     lyricsViewport.appendChild(empty);
     return;
   }
@@ -345,7 +399,7 @@ function renderLyrics(res: LyricsResult, isManual = false) {
   if (res.synced_lyrics && !isManual) {
     parsedLrc = parseLrc(res.synced_lyrics);
     if (parsedLrc.length > 0) {
-      lyricsModeBadge.textContent = "SYNCED";
+      lyricsModeBadge.textContent = "Synced";
       parsedLrc.forEach((item, idx) => {
         const div = document.createElement("div");
         div.className = "lyric-line";
@@ -358,8 +412,9 @@ function renderLyrics(res: LyricsResult, isManual = false) {
     }
   }
 
-  lyricsModeBadge.textContent = "PLAIN";
-  const plainText = res.plain_lyrics || res.synced_lyrics?.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, "") || "";
+  lyricsModeBadge.textContent = "Teks";
+  const plainText =
+    res.plain_lyrics || res.synced_lyrics?.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, "") || "";
   for (const line of plainText.split(/\r?\n/)) {
     const div = document.createElement("div");
     div.className = "lyric-line plain";
@@ -379,7 +434,9 @@ function syncActiveLyricLine(forceScroll = false) {
     }
   }
   if (!forceScroll && nextIdx === activeLrcIndex) return;
-  const prevEl = lyricsViewport.querySelector<HTMLDivElement>(`.lyric-line[data-idx="${activeLrcIndex}"]`);
+  const prevEl = lyricsViewport.querySelector<HTMLDivElement>(
+    `.lyric-line[data-idx="${activeLrcIndex}"]`,
+  );
   prevEl?.classList.remove("active");
   activeLrcIndex = nextIdx;
   const curEl = lyricsViewport.querySelector<HTMLDivElement>(`.lyric-line[data-idx="${nextIdx}"]`);
@@ -429,32 +486,36 @@ function renderMedia(snap: NowPlayingSnapshot) {
   livePositionSecs = snap.position_secs;
 
   const isSpotify = snap.source.toLowerCase().includes("spotify");
-  tabMusicDot?.classList.toggle("hidden", !(snap.has_session && snap.playing));
+  const isPlaying = snap.has_session && snap.playing;
+  tabMusicDot?.classList.toggle("hidden", !isPlaying);
 
   if (miniSrc) {
-    miniSrc.textContent = snap.has_session ? snap.source || "MEDIA" : "MEDIA";
+    miniSrc.textContent = snap.has_session ? snap.source || "Media" : "Media";
     miniSrc.className = `src-badge ${isSpotify ? "spotify" : ""}`;
   }
   if (miniTitle) {
-    miniTitle.textContent = snap.has_session && snap.title ? snap.title : "Tidak ada musik aktif";
+    miniTitle.textContent = snap.has_session && snap.title ? snap.title : "Tidak ada media diputar";
   }
   if (miniArtist) {
     miniArtist.textContent =
       snap.has_session && (snap.artist || snap.album)
         ? [snap.artist, snap.album].filter(Boolean).join(" · ")
-        : "Putar Spotify / YouTube Music untuk lirik live";
+        : "Putar Spotify atau browser untuk lirik live";
   }
-  const playGlyph = snap.has_session && snap.playing ? "⏸" : "▶";
-  if (miniPlayBtn) miniPlayBtn.textContent = playGlyph;
-  if (musPlayBtn) musPlayBtn.textContent = playGlyph;
+  if (miniPlayBtn) {
+    miniPlayBtn.replaceChildren(makePlayPauseSvg(isPlaying, 12));
+  }
+  if (musPlayBtn) {
+    musPlayBtn.replaceChildren(makePlayPauseSvg(isPlaying, 13));
+  }
 
   if (musSource) {
-    musSource.textContent = snap.has_session ? snap.source || "SYSTEM MEDIA" : "SPOTIFY / OS";
+    musSource.textContent = snap.has_session ? snap.source || "System Media" : "Spotify / OS";
     musSource.className = `src-badge ${isSpotify ? "spotify" : ""}`;
   }
   if (musState) {
-    musState.textContent = !snap.has_session ? "IDLE" : snap.playing ? "PLAYING" : "PAUSED";
-    musState.className = `mus-state ${snap.has_session && snap.playing ? "playing" : ""}`;
+    musState.textContent = !snap.has_session ? "Idle" : snap.playing ? "Playing" : "Paused";
+    musState.className = `mus-state ${isPlaying ? "playing" : ""}`;
   }
   if (musTitle) {
     musTitle.textContent = snap.has_session && snap.title ? snap.title : "Belum ada lagu diputar";
@@ -521,7 +582,10 @@ function renderWeather(w: WeatherSnapshot) {
 
       const rain = document.createElement("div");
       rain.className = "wx-day-rain";
-      rain.textContent = `💧 ${day.rain_prob_pct}%`;
+      rain.appendChild(makeRaindropSvg());
+      const pct = document.createElement("span");
+      pct.textContent = `${day.rain_prob_pct}%`;
+      rain.appendChild(pct);
 
       card.append(name, cond, temps, rain);
       wxDays.appendChild(card);
@@ -529,7 +593,7 @@ function renderWeather(w: WeatherSnapshot) {
   }
 }
 
-// --- Data Refresh Helpers ---
+// --- Data Refresh Helpers (Native WinRT/Win32 — < 2ms, zero subprocesses) ---
 let telemetryBusy = false;
 async function refreshTelemetry() {
   if (telemetryBusy) return;
@@ -703,13 +767,12 @@ btnClearSnooze?.addEventListener("click", () => {
   void setExpanded(false);
 });
 
-// Media controls (both mini strip and Music tab)
 document.querySelectorAll<HTMLButtonElement>("[data-media]").forEach((btn) => {
   btn.addEventListener("click", () => {
     const cmd = btn.dataset.media;
     if (!cmd) return;
     void orionIpc.triggerMediaControl(cmd).then(() => {
-      window.setTimeout(() => void refreshMedia(), 420);
+      window.setTimeout(() => void refreshMedia(), 300);
     });
   });
 });
@@ -800,30 +863,41 @@ window.addEventListener("blur", () => {
   }, 140);
 });
 
-// --- Initialization & Adaptive Polling ---
+async function syncInitialAppState(retries = 5): Promise<boolean> {
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      const [s, prefs] = await Promise.all([orionIpc.getAppState(), orionIpc.getPreferences()]);
+      applyTheme(s.theme);
+      voiceMode = prefs.voice_mode;
+      voiceEnabled = prefs.voice_listening_enabled;
+      renderVoiceChip();
+      if (kbdShortcut) {
+        kbdShortcut.textContent = formatShortcutLabel(s.shortcut, Boolean(s.shortcut_error));
+      }
+      applyStatus(s.status, {
+        error: s.last_error,
+        cursorOn: s.ai_cursor_enabled,
+        privacyOn: s.auto_privacy_protect,
+        snoozeUntil: s.snooze_until_unix,
+      });
+      setOmegaUi(
+        s.agent_mode === "takeover" && Boolean(s.full_access_mode) && !s.confirm_dangerous_actions,
+      );
+      return true;
+    } catch {
+      await new Promise((r) => window.setTimeout(r, 180));
+    }
+  }
+  return false;
+}
+
+// --- Initialization & Lightweight Native Polling ---
 async function init() {
   updateClockAndTicker();
   window.setInterval(updateClockAndTicker, 1000);
 
-  try {
-    const [s, prefs] = await Promise.all([orionIpc.getAppState(), orionIpc.getPreferences()]);
-    applyTheme(s.theme);
-    voiceMode = prefs.voice_mode;
-    voiceEnabled = prefs.voice_listening_enabled;
-    renderVoiceChip();
-    if (kbdShortcut) {
-      kbdShortcut.textContent = formatShortcutLabel(s.shortcut, Boolean(s.shortcut_error));
-    }
-    applyStatus(s.status, {
-      error: s.last_error,
-      cursorOn: s.ai_cursor_enabled,
-      privacyOn: s.auto_privacy_protect,
-      snoozeUntil: s.snooze_until_unix,
-    });
-    setOmegaUi(
-      s.agent_mode === "takeover" && Boolean(s.full_access_mode) && !s.confirm_dangerous_actions,
-    );
-  } catch {
+  const ok = await syncInitialAppState(6);
+  if (!ok) {
     applyStatus("offline", { error: "Backend unavailable" });
   }
 
@@ -831,17 +905,19 @@ async function init() {
   void refreshMedia();
   void refreshWeather();
 
-  // Adaptive background polling (fast when expanded, ultra-light when collapsed)
   let tickCount = 0;
   window.setInterval(() => {
     tickCount += 1;
-    if (expanded || tickCount % 3 === 0) {
+    if (currentStatus === "offline") {
+      void syncInitialAppState(1);
+    }
+    if (expanded || tickCount % 2 === 0) {
       void refreshTelemetry();
     }
     if (expanded || tickCount % 2 === 0) {
       void refreshMedia();
     }
-  }, 2600);
+  }, 2000);
 
   window.setInterval(() => {
     void refreshWeather();

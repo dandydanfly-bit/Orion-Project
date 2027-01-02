@@ -1291,8 +1291,8 @@ async fn set_agent_mode(
 }
 
 /// 1-click ORION OMEGA toggle: activates maximum autonomous multi-agent desktop power
-/// (Takeover + Full Access + Auto-Execute + 10-Agent Swarm + 18-step ReAct) while permanently
-/// keeping anti-brick OS guards, credential vault protection, and `Ctrl+Alt+O / Esc 2x` Kill-Switch active.
+/// (Takeover + Full Access + Auto-Execute + 18-step ReAct) without cluttering the desktop
+/// with idle cursors. Anti-brick guards, vault protection, and `Ctrl+Alt+O / Esc 2x` stay locked ON.
 #[tauri::command]
 async fn set_omega_mode(
     app: AppHandle,
@@ -1308,10 +1308,8 @@ async fn set_omega_mode(
             guard.preferences.confirm_dangerous_actions = false;
             guard.preferences.autonomous_loop_enabled = true;
             guard.preferences.max_agent_steps = 18;
-            guard.preferences.max_ai_cursors = MAX_AI_CURSORS as u8;
-            guard.preferences.ai_cursor_enabled = true;
             guard.cursor_mode = CursorMode::Idle;
-            guard.cursor_hint = Some("ORION OMEGA Aktif — 10 Agen · 39 Tool Siap".to_string());
+            guard.cursor_hint = None;
         } else {
             guard.preferences.agent_mode = AgentMode::Assist;
             guard.preferences.full_access_mode = false;
@@ -1324,7 +1322,7 @@ async fn set_omega_mode(
                     slot.hint = None;
                 }
             }
-            guard.cursor_hint = Some("Mode Aman (Assist) aktif".to_string());
+            guard.cursor_hint = None;
         }
     }
     state.emergency_stop.store(false, Ordering::Relaxed);
@@ -1617,6 +1615,124 @@ struct LiveTelemetrySnapshot {
     auto_privacy_protect: bool,
 }
 
+struct PersistentTelemetrySampler {
+    sys: sysinfo::System,
+    cpu_brand: String,
+    cpu_cores: usize,
+    gpu_name: Option<String>,
+    disk_free_gb: f64,
+    disk_total_gb: f64,
+    last_disk_check: std::time::Instant,
+}
+
+impl PersistentTelemetrySampler {
+    fn new() -> Self {
+        use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, RefreshKind, System};
+        let mut sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_memory(MemoryRefreshKind::everything())
+                .with_cpu(CpuRefreshKind::nothing().with_cpu_usage()),
+        );
+        sys.refresh_cpu_list(CpuRefreshKind::nothing());
+        sys.refresh_cpu_usage();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+
+        let cpu_brand = sys
+            .cpus()
+            .first()
+            .map(|c| c.brand().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "CPU".to_string());
+        let cpu_cores = sys.cpus().len().max(1);
+        let gpu_name = crate::system::detect_gpu_name();
+
+        let disks = Disks::new_with_refreshed_list();
+        let (disk_total_gb, disk_free_gb) = disks
+            .iter()
+            .max_by_key(|d| d.total_space())
+            .map(|d| {
+                (
+                    ((d.total_space() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0,
+                    ((d.available_space() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0,
+                )
+            })
+            .unwrap_or((0.0, 0.0));
+
+        Self {
+            sys,
+            cpu_brand,
+            cpu_cores,
+            gpu_name,
+            disk_free_gb,
+            disk_total_gb,
+            last_disk_check: std::time::Instant::now(),
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn sample(
+        &mut self,
+    ) -> (
+        f32,
+        String,
+        usize,
+        f64,
+        f64,
+        f64,
+        f64,
+        Option<String>,
+        f64,
+        f64,
+        Option<u8>,
+        bool,
+    ) {
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+
+        if self.last_disk_check.elapsed() >= std::time::Duration::from_secs(30) {
+            let disks = sysinfo::Disks::new_with_refreshed_list();
+            if let Some(d) = disks.iter().max_by_key(|d| d.total_space()) {
+                self.disk_total_gb =
+                    ((d.total_space() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+                self.disk_free_gb =
+                    ((d.available_space() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+            }
+            self.last_disk_check = std::time::Instant::now();
+        }
+
+        let cpu = (self.sys.global_cpu_usage() * 10.0).round() / 10.0;
+        let used = ((self.sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        let total = ((self.sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        let free = ((total - used).max(0.0) * 10.0).round() / 10.0;
+        let pct = if total > 0.0 {
+            ((used / total) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        let (battery_pct, battery_charging) = agent::tools::get_battery_cached_os();
+
+        (
+            cpu,
+            self.cpu_brand.clone(),
+            self.cpu_cores,
+            used,
+            free,
+            total,
+            pct,
+            self.gpu_name.clone(),
+            self.disk_free_gb,
+            self.disk_total_gb,
+            battery_pct,
+            battery_charging,
+        )
+    }
+}
+
+static TELEMETRY_SAMPLER: std::sync::LazyLock<std::sync::Mutex<PersistentTelemetrySampler>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(PersistentTelemetrySampler::new()));
+
 #[tauri::command]
 async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetrySnapshot, String> {
     let (
@@ -1663,41 +1779,25 @@ async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetryS
     let tool_count = agent::agent_tool_definitions().len();
 
     let hw = tokio::task::spawn_blocking(|| {
-        use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
-        let specs = collect_system_specs();
-        let mut sys = System::new_with_specifics(
-            RefreshKind::nothing()
-                .with_memory(MemoryRefreshKind::everything())
-                .with_cpu(CpuRefreshKind::nothing().with_cpu_usage()),
-        );
-        sys.refresh_cpu_usage();
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
-        let cpu = (sys.global_cpu_usage() * 10.0).round() / 10.0;
-        let used = ((sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
-        let total = ((sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
-        let free = ((total - used).max(0.0) * 10.0).round() / 10.0;
-        let pct = if total > 0.0 {
-            ((used / total) * 1000.0).round() / 10.0
-        } else {
-            0.0
-        };
-        let (battery_pct, battery_charging) = agent::tools::get_battery_cached_os();
-        (
-            cpu,
-            specs.cpu_brand,
-            specs.cpu_cores,
-            used,
-            free,
-            total,
-            pct,
-            specs.gpu_name,
-            specs.disk_free_gb,
-            specs.disk_total_gb,
-            battery_pct,
-            battery_charging,
-        )
+        TELEMETRY_SAMPLER
+            .lock()
+            .map(|mut s| s.sample())
+            .unwrap_or_else(|_| {
+                (
+                    0.0,
+                    "CPU".to_string(),
+                    1,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    None,
+                    0.0,
+                    0.0,
+                    None,
+                    false,
+                )
+            })
     })
     .await
     .unwrap_or_else(|_| {
@@ -1875,11 +1975,12 @@ async fn update_preferences(
         z.h = z.h.clamp(0.01, 1.0);
     }
 
-    let (old_shortcut, old_auto_start) = {
+    let (old_shortcut, old_auto_start, old_dot_pos) = {
         let guard = state.inner.read().await;
         (
             guard.preferences.shortcut.clone(),
             guard.preferences.auto_start,
+            guard.preferences.dot_position,
         )
     };
 
@@ -1929,7 +2030,9 @@ async fn update_preferences(
     };
 
     persist_state(&app, &state).await?;
-    position_status_dot_with_size(&app, dot_pos, false);
+    if dot_pos != old_dot_pos {
+        position_status_dot_with_size(&app, dot_pos, false);
+    }
     sync_ai_cursor_visibility(&app, cursor_visible);
     let _ = app.emit(EVENT_PREFERENCES_UPDATED, &preferences);
     state.emit_status(&app).await;
@@ -2318,7 +2421,7 @@ async fn demo_ai_cursor(app: AppHandle, state: State<'_, AppState>) -> Result<()
                 w * 0.28,
                 h * 0.36,
                 CursorMode::Pointing,
-                Some("Halo! Ini kursor Orion ✨".to_string()),
+                Some("Halo! Ini kursor Orion".to_string()),
             ),
             (
                 w * 0.62,
@@ -2519,9 +2622,15 @@ async fn stop_voice_recording_and_transcribe(
             Some((p, k))
         };
 
+        let is_stt_supported = |p: &ProviderConfig| -> bool {
+            p.kind == ProviderKind::Gemini
+                || (p.kind == ProviderKind::OpenAiCompat
+                    && matches!(p.id.as_str(), "groq" | "openai"))
+        };
+
         let chosen = active
             .and_then(|p| {
-                if matches!(p.kind, ProviderKind::Gemini | ProviderKind::OpenAiCompat) {
+                if is_stt_supported(&p) {
                     let k = keychain::load_api_key(&p.id).ok().flatten()?;
                     Some((p, k))
                 } else {
@@ -3255,6 +3364,16 @@ async fn send_chat_message(
                         .await;
 
                     match attempt_res {
+                        Ok(resp)
+                            if resp.text.trim().is_empty() && resp.tool_calls.is_empty() =>
+                        {
+                            result = Err(ai::AiError::Network(
+                                "Model mengembalikan respons kosong — mencoba provider cadangan."
+                                    .to_string(),
+                            ));
+                            let backoff_ms = if attempt == 0 { 500 } else { 1000 };
+                            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        }
                         Ok(resp) => {
                             used_provider_id = cand_pid.clone();
                             result = Ok(resp);
@@ -3583,7 +3702,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("Orion v5.0 OMEGA — Autonomous OS Intelligence")
+        .tooltip("Orion v5.1 — Autonomous Desktop Companion")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();

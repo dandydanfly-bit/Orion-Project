@@ -62,8 +62,7 @@ body {
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: #f59e0b;
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.26);
+  background: #7c98b6;
 }
 
 @keyframes draw-hello {

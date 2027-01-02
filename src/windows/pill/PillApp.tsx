@@ -569,14 +569,11 @@ export function PillApp() {
 
   const orbStyle =
     appState?.status === "offline"
-      ? { background: "var(--ui-danger)", boxShadow: "0 0 12px var(--ui-danger)" }
+      ? { background: "var(--ui-danger)" }
       : appState?.status === "snooze" || appState?.status === "privacy_paused"
         ? { background: "var(--status-paused)" }
         : streaming || appState?.status === "thinking" || appState?.status === "listening"
-          ? {
-              background: "var(--ui-accent-grad)",
-              boxShadow: "0 0 14px rgba(245, 158, 11, 0.72)",
-            }
+          ? { background: "var(--ui-success)" }
           : undefined;
 
   const showPanel = Boolean(
@@ -592,17 +589,14 @@ export function PillApp() {
     >
       <form
         onSubmit={submitPrompt}
-        className="orion-glass flex items-center gap-2 px-3 h-[58px] shrink-0 transition-[background-color,border-color,box-shadow]"
+        className="orion-glass flex items-center gap-2 px-3 min-h-[56px] py-1.5 shrink-0 transition-[background-color,border-color]"
         style={{
           borderRadius: "var(--radius-pill)",
           borderColor: dragging
             ? "var(--orion-accent)"
             : appState?.agent_mode === "takeover" && appState?.full_access_mode
-              ? "rgba(245, 158, 11, 0.42)"
+              ? "var(--ui-warn-border)"
               : undefined,
-          boxShadow: dragging
-            ? "0 0 0 2px var(--ui-accent-soft), 0 0 24px rgba(56, 189, 248, 0.34)"
-            : undefined,
         }}
       >
         <div
@@ -677,10 +671,10 @@ export function PillApp() {
           onPaste={handlePaste}
           placeholder={
             dragging
-              ? "Lepaskan file/gambar di sini…"
+              ? "Lepaskan file atau gambar di sini…"
               : "Tanya Orion atau beri perintah…"
           }
-          className="orion-pill-input flex-1 min-w-0 bg-transparent outline-none resize-none text-[13.5px] leading-6 overflow-x-hidden whitespace-nowrap"
+          className="orion-pill-input orion-scroll flex-1 min-w-0 bg-transparent outline-none resize-none text-[13.5px] leading-5 max-h-[64px] overflow-y-auto py-1"
           style={{ color: "var(--orion-text-primary)" }}
           autoFocus
         />
@@ -811,8 +805,8 @@ export function PillApp() {
 
       {showPanel && (
         <section
-          className="orion-glass flex flex-col overflow-hidden flex-1"
-          style={{ borderRadius: "var(--radius-pill-expanded)", maxHeight: "502px" }}
+          className="orion-glass flex flex-col overflow-hidden flex-1 min-h-0"
+          style={{ borderRadius: "var(--radius-pill-expanded)" }}
         >
           {historyOpen ? (
             <div className="orion-scroll flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
@@ -1200,7 +1194,7 @@ export function PillApp() {
                           ? "Watch: hanya lihat & saran"
                           : m === "assist"
                             ? "Assist: kerja aman & tunggu kamu idle 3 detik"
-                            : "Takeover: kontrol penuh + border layar"
+                            : "Takeover: kontrol penuh"
                       }
                     >
                       {m}
@@ -1222,7 +1216,7 @@ export function PillApp() {
                       })
                       .catch(() => {});
                   }}
-                  className={`px-2 py-0.5 rounded-md text-[9.5px] uppercase tracking-wider font-bold cursor-pointer border transition-all ml-0.5 ${
+                  className={`px-2 py-0.5 rounded-md text-[9.5px] uppercase tracking-wider font-semibold cursor-pointer border transition-colors ml-0.5 ${
                     appState?.agent_mode === "takeover" &&
                     appState?.full_access_mode &&
                     !appState?.confirm_dangerous_actions
@@ -1237,12 +1231,12 @@ export function PillApp() {
                       : {
                           background: "transparent",
                           borderColor: "transparent",
-                          color: "var(--ui-warn-text)",
+                          color: "var(--orion-text-secondary)",
                         }
                   }
-                  title="ORION OMEGA (1-Klik): 39 Tool Penuh + Swarm 10 Agen Otonom + 18 Putaran (anti-brick & Ctrl+Alt+O tetap aktif)"
+                  title="Mode Otonom Penuh (1-Klik): 39 Tool + Swarm Paralel + 18 Putaran (anti-brick & Ctrl+Alt+O tetap aktif)"
                 >
-                  OMEGA
+                  Auto
                 </button>
               </div>
               <button

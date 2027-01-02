@@ -122,7 +122,7 @@ function applySingleFallback(ev: CursorUpdateEvent) {
   const primary: CursorAgent = {
     id: "orion",
     label: ev.label?.trim() || "Orion",
-    color: ev.color || "#0A84FF",
+    color: ev.color || "#5b7996",
     x: ev.x,
     y: ev.y,
     mode: ev.mode,

@@ -113,15 +113,15 @@ pub struct CursorAgent {
 pub fn default_cursor_roster(primary_color: &str) -> Vec<CursorAgent> {
     let specs: [(&str, &str, &str, f64, f64); MAX_AI_CURSORS] = [
         ("orion", "Orion", primary_color, 160.0, 120.0),
-        ("scout", "Scout", "#9F7AEA", 320.0, 180.0),
-        ("docs", "Docs", "#30D158", 480.0, 220.0),
-        ("review", "Review", "#FF9F0A", 640.0, 160.0),
-        ("debug", "Debug", "#FF453A", 280.0, 340.0),
-        ("design", "Design", "#FF6482", 520.0, 380.0),
-        ("perf", "Perf", "#64D2FF", 740.0, 320.0),
-        ("guard", "Guard", "#FFD60A", 420.0, 480.0),
-        ("test", "Test", "#32D74B", 680.0, 460.0),
-        ("synth", "Synth", "#BF5AF2", 860.0, 240.0),
+        ("scout", "Scout", "#6c7f94", 320.0, 180.0),
+        ("docs", "Docs", "#59826e", 480.0, 220.0),
+        ("review", "Review", "#9a825a", 640.0, 160.0),
+        ("debug", "Debug", "#946161", 280.0, 340.0),
+        ("design", "Design", "#7d6e87", 520.0, 380.0),
+        ("perf", "Perf", "#5a808f", 740.0, 320.0),
+        ("guard", "Guard", "#8a7e5e", 420.0, 480.0),
+        ("test", "Test", "#607d6b", 680.0, 460.0),
+        ("synth", "Synth", "#777085", 860.0, 240.0),
     ];
     specs
         .iter()
@@ -230,7 +230,7 @@ fn default_six_u8() -> u8 {
 }
 
 fn default_cursor_color() -> String {
-    "#0A84FF".to_string()
+    "#5b7996".to_string()
 }
 
 /// Non-secret user preferences persisted locally.
@@ -270,7 +270,7 @@ pub struct OrionPreferences {
     pub share_system_specs: bool,
     #[serde(default = "default_true")]
     pub os_agent_enabled: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub proactive_cursor_enabled: bool,
     #[serde(default = "default_agent_mode")]
     pub agent_mode: AgentMode,
@@ -312,7 +312,7 @@ impl Default for OrionPreferences {
             proactive_cooldown_mins: 10,
             active_provider_id: "gemini".to_string(),
             fast_provider_id: None,
-            ai_cursor_enabled: true,
+            ai_cursor_enabled: false,
             cursor_color: default_cursor_color(),
             has_completed_onboarding: false,
             redact_emails: false,
@@ -322,7 +322,7 @@ impl Default for OrionPreferences {
             max_ai_cursors: 1,
             share_system_specs: true,
             os_agent_enabled: true,
-            proactive_cursor_enabled: true,
+            proactive_cursor_enabled: false,
             agent_mode: AgentMode::Assist,
             privacy_level: PrivacyLevel::Strict,
             blur_zones: Vec::new(),
@@ -785,8 +785,12 @@ mod tests {
     fn cursor_roster_supports_up_to_ten_distinct_agents() {
         let mut core = CoreState::new(OrionPreferences::default(), default_providers());
         assert_eq!(core.cursors.len(), MAX_AI_CURSORS);
+        assert!(!core.preferences.ai_cursor_enabled);
+        assert!(!core.preferences.proactive_cursor_enabled);
         assert_eq!(core.cursor_batch_event().len(), 1);
+        assert!(!core.cursor_batch_event()[0].visible);
 
+        core.preferences.ai_cursor_enabled = true;
         core.preferences.max_ai_cursors = 10;
         for a in &mut core.cursors {
             a.visible = true;

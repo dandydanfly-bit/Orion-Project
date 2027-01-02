@@ -14,14 +14,14 @@ use tauri::AppHandle;
 use xcap::Monitor;
 
 use crate::privacy::window_guard::{current_active_window, evaluate_window_privacy};
-use crate::state::{AppState, BlurZone, CoreState, OrionStatus, PrivacyLevel, ScreenFrame};
+use crate::state::{AppState, BlurZone, CoreState, PrivacyLevel, ScreenFrame};
 
 const DIFF_THUMB_WIDTH: u32 = 320;
 const DIFF_THRESHOLD: f32 = 0.03; // >= 3% pixels noticeably changed
 const PIXEL_DELTA_CUTOFF: u8 = 18; // ignore minor anti-aliasing/compression jitter
 const MAX_SEND_WIDTH: u32 = 1280;
 const JPEG_QUALITY: u8 = 75;
-const WATCH_TICK_MS: u64 = 800;
+const WATCH_TICK_MS: u64 = 1800;
 
 /// Captures the primary monitor into an RGBA image purely in RAM.
 fn capture_primary_rgba() -> Result<RgbaImage, String> {
@@ -313,38 +313,25 @@ pub fn spawn_screen_watcher(app: AppHandle, state: AppState) {
                     if let Ok(bytes) = tokio::task::spawn_blocking(move || {
                         let mut frame_rgba = rgba;
                         if apply_blur {
-                            apply_local_blur_zones(&mut frame_rgba, &zones_for_blur);
+                            let mut all_zones = zones_for_blur;
+                            let pw_zones = crate::agent::uia::detect_password_field_rects_os(
+                                frame_rgba.width(),
+                                frame_rgba.height(),
+                            );
+                            all_zones.extend(pw_zones);
+                            apply_local_blur_zones(&mut frame_rgba, &all_zones);
                         }
                         downscale_and_encode_jpeg(&frame_rgba)
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()))
                     {
-                        // Overwrite single-slot ring buffer in RAM (zero memory growth).
+                        // Overwrite single-slot ring buffer silently in RAM (zero Notch flicker).
                         *state.last_screen_frame.lock().await = Some(ScreenFrame {
                             mime_type: "image/jpeg".to_string(),
                             bytes,
                             captured_at_unix: CoreState::now_unix(),
                         });
-
-                        // Crisp white flash (~300ms) on Status Dot when not busy thinking/listening.
-                        let was_idle = {
-                            let guard = state.inner.read().await;
-                            guard.active_activity.is_none()
-                        };
-                        if was_idle {
-                            state
-                                .set_activity(&app, Some(OrionStatus::Capturing), None)
-                                .await;
-                            tokio::time::sleep(Duration::from_millis(300)).await;
-                            let still_capturing = {
-                                let guard = state.inner.read().await;
-                                guard.active_activity == Some(OrionStatus::Capturing)
-                            };
-                            if still_capturing {
-                                state.set_activity(&app, None, None).await;
-                            }
-                        }
                     }
                 }
             }

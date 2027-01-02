@@ -42,7 +42,12 @@ pub fn load_config(app: &AppHandle) -> PersistedConfig {
     let Ok(raw) = fs::read_to_string(path) else {
         return PersistedConfig::default();
     };
-    serde_json::from_str::<PersistedConfig>(&raw).unwrap_or_default()
+    parse_config_str(&raw).unwrap_or_default()
+}
+
+pub fn parse_config_str(raw: &str) -> Result<PersistedConfig, serde_json::Error> {
+    let clean = raw.trim_start_matches('\u{feff}').trim();
+    serde_json::from_str::<PersistedConfig>(clean)
 }
 
 pub fn save_config(app: &AppHandle, cfg: &PersistedConfig) -> Result<(), String> {
@@ -64,4 +69,18 @@ pub fn save_config(app: &AppHandle, cfg: &PersistedConfig) -> Result<(), String>
     }
     let _ = fs::remove_file(&bak_path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_config_with_utf8_bom_cleanly() {
+        let cfg = PersistedConfig::default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let with_bom = format!("\u{feff}{json}");
+        let parsed = parse_config_str(&with_bom).expect("should ignore UTF-8 BOM");
+        assert_eq!(parsed.preferences.shortcut, cfg.preferences.shortcut);
+    }
 }

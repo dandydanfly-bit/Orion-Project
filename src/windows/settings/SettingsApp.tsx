@@ -21,23 +21,23 @@ import { applyTheme } from "../../lib/theme";
 type TabId = "general" | "providers" | "screen_voice" | "privacy";
 
 const CURSOR_COLORS = [
-  { name: "Orion Blue", value: "#0A84FF" },
-  { name: "Nebula Purple", value: "#9F7AEA" },
-  { name: "Amber Glow", value: "#FFD60A" },
-  { name: "Emerald", value: "#30D158" },
-  { name: "Coral", value: "#FF6482" },
+  { name: "Nordic Slate", value: "#5b7996" },
+  { name: "Warm Stone", value: "#7a818f" },
+  { name: "Muted Sage", value: "#4da37a" },
+  { name: "Brushed Brass", value: "#9e7d47" },
+  { name: "Terracotta", value: "#9c5c5c" },
 ];
 
 const SWARM_AGENTS = [
-  { name: "Scout", color: "#9F7AEA", text: "#ffffff" },
-  { name: "Docs", color: "#30D158", text: "#052e16" },
-  { name: "Review", color: "#FF9F0A", text: "#1c1917" },
-  { name: "Debug", color: "#FF453A", text: "#ffffff" },
-  { name: "Design", color: "#FF6482", text: "#ffffff" },
-  { name: "Perf", color: "#64D2FF", text: "#082f49" },
-  { name: "Guard", color: "#FFD60A", text: "#1c1917" },
-  { name: "Test", color: "#32D74B", text: "#052e16" },
-  { name: "Synth", color: "#BF5AF2", text: "#ffffff" },
+  { name: "Scout", color: "#6c7f94", text: "#f4f6f9" },
+  { name: "Docs", color: "#59826e", text: "#f4f6f9" },
+  { name: "Review", color: "#9a825a", text: "#f4f6f9" },
+  { name: "Debug", color: "#946161", text: "#f4f6f9" },
+  { name: "Design", color: "#7d6e87", text: "#f4f6f9" },
+  { name: "Perf", color: "#5a808f", text: "#f4f6f9" },
+  { name: "Guard", color: "#8a7e5e", text: "#f4f6f9" },
+  { name: "Test", color: "#607d6b", text: "#f4f6f9" },
+  { name: "Synth", color: "#777085", text: "#f4f6f9" },
 ];
 
 const SHORTCUT_OPTIONS = [
@@ -121,12 +121,9 @@ function Toggle({
         aria-checked={checked}
         aria-label={label}
         onClick={() => onChange(!checked)}
-        className="w-10 h-6 rounded-full p-0.5 transition-[background-color,box-shadow] shrink-0 cursor-pointer border-0"
+        className="w-10 h-6 rounded-full p-0.5 transition-[background-color] shrink-0 cursor-pointer border-0"
         style={{
           background: checked ? "var(--ui-success)" : "var(--ui-switch-off)",
-          boxShadow: checked
-            ? "0 2px 8px rgba(16, 185, 129, 0.30)"
-            : "inset 0 1px 2px rgba(0, 0, 0, 0.16)",
         }}
       >
         <span
@@ -134,8 +131,7 @@ function Toggle({
             checked ? "translate-x-4" : "translate-x-0"
           }`}
           style={{
-            background: "#ffffff",
-            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.28)",
+            background: "#f4f5f7",
           }}
         />
       </button>
@@ -543,7 +539,7 @@ export function SettingsApp() {
               border: "1px solid var(--ui-border)",
             }}
           >
-            <span className="text-[10.5px] font-semibold tracking-tight">Orion 5.0 OMEGA</span>
+            <span className="text-[10.5px] font-semibold tracking-tight">Orion 5.1</span>
             <span className="orion-tertiary text-[9.5px] font-mono">
               {prefs?.theme ?? "auto"}
             </span>
@@ -578,35 +574,43 @@ export function SettingsApp() {
           {tab === "general" && prefs && (
             <div className="flex flex-col gap-4">
               {renderSectionHeader(
-                "Command Console · General",
-                "Kontrol ORION OMEGA, Swarm 10 Agen Otonom, shortcut global, Dynamic Notch, dan tampilan eksekutif.",
+                "General",
+                "Kontrol mode otonom, shortcut global, posisi Dynamic Notch, dan tampilan Orion.",
               )}
 
               <section className="orion-card-accent p-4 flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="text-[13.5px] font-bold tracking-tight">
-                      ORION OMEGA (Mode Otonom Penuh)
+                    <span className="text-[13.5px] font-semibold tracking-tight">
+                      Mode Otonom Penuh
                     </span>
                     <span
-                      className="text-[9.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                      className="text-[10px] font-medium px-2 py-0.5 rounded-md"
                       style={
                         prefs.agent_mode === "takeover" &&
                         prefs.full_access_mode &&
                         !prefs.confirm_dangerous_actions
-                          ? { background: "#f59e0b", color: "#090a0d" }
-                          : { background: "var(--ui-card)", color: "var(--orion-text-secondary)" }
+                          ? {
+                              background: "var(--ui-warn-soft)",
+                              color: "var(--ui-warn-text)",
+                              border: "1px solid var(--ui-warn-border)",
+                            }
+                          : {
+                              background: "var(--ui-input)",
+                              color: "var(--orion-text-secondary)",
+                              border: "1px solid var(--ui-border)",
+                            }
                       }
                     >
                       {prefs.agent_mode === "takeover" &&
                       prefs.full_access_mode &&
                       !prefs.confirm_dangerous_actions
-                        ? "AKTIF"
-                        : "STANDBY"}
+                        ? "Aktif"
+                        : "Standby"}
                     </span>
                   </div>
-                  <p className="orion-muted text-[11px] mt-1 mb-0 leading-relaxed">
-                    39 tool nyata · Swarm 10 agen paralel + sub-agen ber-tool (Web, Kode, VS Code, Office, Python/Node/PS, Musik/Spotify + Lirik, Wallhaven 4K, Snap Window) · 18 putaran ReAct. Proteksi anti-brick, vault browser, dan Emergency Stop (Ctrl+Alt+O / Esc 2×) tetap terkunci permanen.
+                  <p className="orion-muted text-[11.5px] mt-1 mb-0 leading-relaxed">
+                    39 tool desktop nyata, eksekusi sub-agen paralel (VS Code, file, web, media/Spotify, script Python/Node/PowerShell), dan hingga 18 putaran ReAct. Proteksi anti-brick, vault browser, dan Emergency Stop (Ctrl+Alt+O / Esc 2×) tetap aktif permanen.
                   </p>
                 </div>
                 <button
@@ -622,25 +626,25 @@ export function SettingsApp() {
                         setNotice({
                           kind: "ok",
                           text: !active
-                            ? "ORION OMEGA diaktifkan (10 Agen · 39 Tool · Auto-Execute)."
+                            ? "Mode Otonom Penuh diaktifkan (39 Tool · Auto-Execute)."
                             : "Kembali ke Mode Aman (Assist).",
                         }),
                       )
                       .catch((e) => setNotice({ kind: "err", text: String(e) }));
                   }}
-                  className={`orion-btn shrink-0 !px-3.5 !py-2 !text-[11.5px] !font-bold ${
+                  className={`orion-btn shrink-0 !px-3.5 !py-2 !text-[11.5px] !font-semibold ${
                     prefs.agent_mode === "takeover" &&
                     prefs.full_access_mode &&
                     !prefs.confirm_dangerous_actions
                       ? "orion-btn-danger"
-                      : "orion-omega-active"
+                      : "orion-btn-primary"
                   }`}
                 >
                   {prefs.agent_mode === "takeover" &&
                   prefs.full_access_mode &&
                   !prefs.confirm_dangerous_actions
-                    ? "Matikan OMEGA"
-                    : "Aktifkan OMEGA"}
+                    ? "Matikan"
+                    : "Aktifkan"}
                 </button>
               </section>
 
@@ -669,18 +673,10 @@ export function SettingsApp() {
                 </div>
                 <div className="border-t orion-divider">
                   <Toggle
-                    label="AI Companion Cursor (2 Kursor di Layar)"
-                    hint="Kursor multiplayer click-through bernama Orion berdampingan dengan mouse aslimu."
+                    label="AI Companion Cursor"
+                    hint="Tampilkan kursor click-through Orion saat mengeksekusi tugas di layar (default nonaktif agar desktop tetap bersih)."
                     checked={prefs.ai_cursor_enabled}
                     onChange={(v) => void savePrefs({ ai_cursor_enabled: v })}
-                  />
-                </div>
-                <div className="border-t orion-divider">
-                  <Toggle
-                    label="Kursor Orion Aktif & Inisiatif"
-                    hint="Kursor Orion berpatroli halus di tepi layar dan menawarkan rekomendasi sesuai aplikasi yang sedang dibuka."
-                    checked={prefs.proactive_cursor_enabled ?? true}
-                    onChange={(v) => void savePrefs({ proactive_cursor_enabled: v })}
                   />
                 </div>
                 <div className="border-t orion-divider">
@@ -921,22 +917,6 @@ export function SettingsApp() {
                 <div className="flex flex-wrap gap-2 pt-0.5">
                   <button
                     type="button"
-                    onClick={() => void orionIpc.demoAiCursor()}
-                    className="orion-btn orion-btn-soft"
-                  >
-                    Tes Gerak AI Cursor
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void orionIpc.demoCursorSwarm(Math.max(2, prefs.max_ai_cursors ?? 10))
-                    }
-                    className="orion-btn orion-btn-violet"
-                  >
-                    Tes Swarm ({Math.max(2, prefs.max_ai_cursors ?? 10)} Kursor)
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => {
                       void orionIpc.clearExtraCursors();
                       setPrefs({ ...prefs, max_ai_cursors: 1 });
@@ -947,17 +927,10 @@ export function SettingsApp() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => void orionIpc.triggerTestProactiveToast()}
-                    className="orion-btn"
-                  >
-                    Tes Proactive Toast
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => void orionIpc.openOnboardingWindow()}
                     className="orion-btn"
                   >
-                    Jalankan Onboarding
+                    Jalankan Setup Awal
                   </button>
                 </div>
               </section>

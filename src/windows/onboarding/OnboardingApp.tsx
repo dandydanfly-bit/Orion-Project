@@ -39,10 +39,9 @@ function MiniSwitch({
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
-      className="w-10 h-6 rounded-full p-0.5 transition-[background-color,box-shadow] shrink-0 cursor-pointer border-0"
+      className="w-10 h-6 rounded-full p-0.5 transition-[background-color] shrink-0 cursor-pointer border-0"
       style={{
         background: checked ? "var(--ui-success)" : "var(--ui-switch-off)",
-        boxShadow: checked ? "0 2px 8px rgba(16, 185, 129, 0.30)" : "inset 0 1px 2px rgba(0, 0, 0, 0.16)",
       }}
     >
       <span
@@ -50,8 +49,7 @@ function MiniSwitch({
           checked ? "translate-x-4" : "translate-x-0"
         }`}
         style={{
-          background: "#ffffff",
-          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.28)",
+          background: "#f4f5f7",
         }}
       />
     </button>
@@ -287,10 +285,10 @@ export function OnboardingApp() {
           <>
             <div>
               <h1 className="text-[17px] font-semibold m-0 tracking-tight">
-                Pilih AI Provider (BYOK — Bebas)
+                Pilih AI Provider (BYOK)
               </h1>
               <p className="orion-muted text-xs mt-1 mb-0">
-                Pilih dari 12+ provider cloud, AI lokal otomatis di komputermu, atau coba Mode Demo Offline tanpa API Key.
+                Pilih dari 12+ provider cloud BYOK atau hubungkan server AI lokal (Ollama / LM Studio) di perangkatmu.
               </p>
             </div>
 
@@ -303,7 +301,7 @@ export function OnboardingApp() {
                     <span>RAM {discovery.system.total_ram_gb} GB</span>
                     <span className="orion-tertiary">·</span>
                     <span>
-                      Saran:{" "}
+                      Saran lokal:{" "}
                       <span className="font-semibold" style={{ color: "var(--ui-success-text)" }}>
                         {discovery.system.recommended_model}
                       </span>
@@ -313,27 +311,43 @@ export function OnboardingApp() {
                     <div className="truncate mt-0.5" style={{ color: "var(--ui-accent-text)" }}>
                       Lokal terdeteksi:{" "}
                       {installedLocalAis
-                        .map((a) => `${a.label}${a.running ? " (ON)" : ""}`)
+                        .map((a) => `${a.label}${a.running ? " (Aktif)" : ""}`)
                         .join(", ")}
                     </div>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const demo = providers.find((p) => p.id === "demo");
-                    if (demo) {
-                      setCustomMode(false);
-                      setSelectedId("demo");
-                      syncFields(demo);
-                      void orionIpc.setActiveProvider("demo");
-                      setTestResult({ ok: true, text: "Demo Sandbox aktif (offline, tanpa key)!" });
-                    }
-                  }}
-                  className="orion-btn text-[11px] px-2.5 py-1.5 shrink-0"
-                >
-                  Coba Demo
-                </button>
+                {installedLocalAis.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const local = installedLocalAis[0];
+                      const pickedModel =
+                        local.models[0]?.name || discovery.system.recommended_model;
+                      void orionIpc
+                        .activateDiscoveredLocalAi({
+                          providerId: local.id,
+                          label: local.label,
+                          baseUrl: local.base_url,
+                          model: pickedModel,
+                        })
+                        .then(async () => {
+                          const list = await orionIpc.listProviderConfigs();
+                          setProviders(list);
+                          setCustomMode(false);
+                          setSelectedId(local.id);
+                          syncFields(list.find((x) => x.id === local.id));
+                          setTestResult({
+                            ok: true,
+                            text: `${local.label} (${pickedModel}) aktif!`,
+                          });
+                        })
+                        .catch((err) => setTestResult({ ok: false, text: String(err) }));
+                    }}
+                    className="orion-btn text-[11px] px-2.5 py-1.5 shrink-0"
+                  >
+                    Pakai Lokal
+                  </button>
+                )}
               </div>
             )}
 

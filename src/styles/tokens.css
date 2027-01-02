@@ -1,96 +1,97 @@
 @import "tailwindcss";
 
 /* =====================================================================
-   Orion Design System v3 — Anti-AI-Slop / Editorial Craft
-   Obsidian Graphite (Dark) & Warm Swiss Paper (Light)
-   Zero neon purple-blue slop · High-opacity surfaces · Hairline precision
+   Orion Design System v5.1 — Anti-AI-Slop / Calm Swiss-Industrial Craft
+   Dark: Architectural Carbon & Stone  |  Light: Warm Swiss Paper
+   90% neutral surfaces · single muted steel accent · zero neon/glow slop
    ===================================================================== */
 
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Core Surfaces (Architectural Deep Carbon — Orion v5.0 OMEGA) */
-  --ui-bg: #090a0d;
-  --ui-bg-solid: #090a0d;
-  --ui-sidebar: #0e1015;
-  --ui-card: #12151c;
-  --ui-card-hover: #181c26;
-  --ui-card-elevated: #151922;
-  --ui-input: #07080b;
-  --ui-input-hover: #0d0f14;
-  --ui-border: rgba(240, 244, 248, 0.08);
-  --ui-border-strong: rgba(240, 244, 248, 0.16);
-  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+  /* Neutral Architectural Carbon Surfaces */
+  --ui-bg: #0c0d10;
+  --ui-bg-solid: #0c0d10;
+  --ui-sidebar: #111317;
+  --ui-card: #16181d;
+  --ui-card-hover: #1c1f26;
+  --ui-card-elevated: #1a1d24;
+  --ui-input: #0e1014;
+  --ui-input-hover: #13161c;
+  --ui-border: rgba(236, 238, 242, 0.08);
+  --ui-border-strong: rgba(236, 238, 242, 0.145);
+  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.035);
 
-  /* Floating Command Center Surface — High opacity (0.97) for razor-sharp contrast over any app */
-  --orion-glass-bg: rgba(10, 12, 16, 0.97);
-  --orion-glass-border: rgba(240, 244, 248, 0.13);
-  --orion-surface-subtle: rgba(240, 244, 248, 0.055);
-  --orion-surface-user: #181d27;
-  --orion-shadow: 0 28px 72px rgba(0, 0, 0, 0.78), 0 4px 16px rgba(0, 0, 0, 0.48);
+  /* Floating Surfaces — High-opacity calm matte */
+  --orion-glass-bg: rgba(14, 15, 19, 0.96);
+  --orion-glass-border: rgba(236, 238, 242, 0.115);
+  --orion-surface-subtle: rgba(236, 238, 242, 0.055);
+  --orion-surface-user: #1d2129;
+  --orion-shadow: 0 22px 56px rgba(0, 0, 0, 0.62), 0 2px 10px rgba(0, 0, 0, 0.36);
 
-  /* Executive Typography */
-  --orion-text-primary: #f3f5f8;
-  --orion-text-secondary: #98a2b3;
-  --ui-text-tertiary: #667085;
+  /* Balanced Low-Glare Typography */
+  --orion-text-primary: #eceef2;
+  --orion-text-secondary: #9198a6;
+  --ui-text-tertiary: #606775;
 
-  /* Precision Executive Accents (Ice Cobalt + Stark Signal Amber) */
-  --orion-accent: #38bdf8;
-  --ui-accent-2: #f59e0b;
-  --ui-accent-grad: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
-  --ui-accent-soft: rgba(56, 189, 248, 0.11);
-  --ui-accent-border: rgba(56, 189, 248, 0.34);
-  --ui-accent-text: #7dd3fc;
+  /* Single Calm Accent: Muted Nordic Steel + Porcelain Primary */
+  --orion-accent: #7c98b6;
+  --ui-accent-2: #c79a52;
+  --ui-accent-grad: #eceef2;
+  --ui-accent-soft: rgba(124, 152, 182, 0.12);
+  --ui-accent-border: rgba(124, 152, 182, 0.30);
+  --ui-accent-text: #b9ccdf;
 
-  --ui-violet-soft: rgba(245, 158, 11, 0.13);
-  --ui-violet-border: rgba(245, 158, 11, 0.40);
-  --ui-violet-text: #fbbf24;
+  --ui-violet-soft: rgba(199, 154, 82, 0.11);
+  --ui-violet-border: rgba(199, 154, 82, 0.28);
+  --ui-violet-text: #d9bd8a;
 
-  --ui-success: #10b981;
-  --ui-success-soft: rgba(16, 185, 129, 0.13);
-  --ui-success-border: rgba(16, 185, 129, 0.34);
-  --ui-success-text: #6ee7b7;
+  /* Desaturated Semantic Palette (Never Neon) */
+  --ui-success: #4da37a;
+  --ui-success-soft: rgba(77, 163, 122, 0.12);
+  --ui-success-border: rgba(77, 163, 122, 0.28);
+  --ui-success-text: #8cc9aa;
 
-  --ui-warn: #f59e0b;
-  --ui-warn-soft: rgba(245, 158, 11, 0.13);
-  --ui-warn-border: rgba(245, 158, 11, 0.36);
-  --ui-warn-text: #fcd34d;
+  --ui-warn: #c79a52;
+  --ui-warn-soft: rgba(199, 154, 82, 0.12);
+  --ui-warn-border: rgba(199, 154, 82, 0.30);
+  --ui-warn-text: #dfc088;
 
-  --ui-danger: #ef4444;
-  --ui-danger-soft: rgba(239, 68, 68, 0.13);
-  --ui-danger-border: rgba(239, 68, 68, 0.36);
-  --ui-danger-text: #fca5a5;
+  --ui-danger: #c85a5a;
+  --ui-danger-soft: rgba(200, 90, 90, 0.12);
+  --ui-danger-border: rgba(200, 90, 90, 0.30);
+  --ui-danger-text: #e09696;
 
-  --ui-switch-off: rgba(244, 243, 239, 0.18);
-  --ui-option-bg: #14161b;
-  --ui-scrollbar: rgba(244, 243, 239, 0.16);
-  --ui-scrollbar-hover: rgba(244, 243, 239, 0.30);
+  --ui-switch-off: rgba(236, 238, 242, 0.16);
+  --ui-option-bg: #16181d;
+  --ui-scrollbar: rgba(236, 238, 242, 0.14);
+  --ui-scrollbar-hover: rgba(236, 238, 242, 0.26);
 
-  /* Syntax Highlight Tokens (Editorial Dark) */
-  --code-bg: #090a0d;
-  --code-header-bg: #111318;
-  --code-border: rgba(244, 243, 239, 0.085);
-  --code-text: #e6e5e0;
-  --code-kw: #fbbf24;
-  --code-str: #6ee7b7;
-  --code-num: #fdba74;
-  --code-cmt: #6f6e68;
-  --code-type: #93c5fd;
+  /* Quiet Editorial Syntax Highlighting */
+  --code-bg: #0e1014;
+  --code-header-bg: #14161c;
+  --code-border: rgba(236, 238, 242, 0.08);
+  --code-text: #dde1e8;
+  --code-kw: #d2b27c;
+  --code-str: #8cc9aa;
+  --code-num: #d9a882;
+  --code-cmt: #666e7d;
+  --code-type: #9bb7d4;
 
-  /* Status Dot */
-  --status-standby: #f59e0b;
-  --status-capturing: #f4f3ef;
-  --status-active: #10b981;
-  --status-error: #ef4444;
-  --status-paused: #686762;
+  /* Status Dots */
+  --status-standby: #c79a52;
+  --status-capturing: #eceef2;
+  --status-active: #4da37a;
+  --status-error: #c85a5a;
+  --status-paused: #606775;
 
-  /* Typography Stacks (0 KB download) */
-  --orion-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
-  --orion-font-mono: "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  /* Typography */
+  --orion-font-sans: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --orion-font-mono: "Cascadia Code", "SF Mono", "JetBrains Mono", Consolas, monospace;
 
-  /* Architectural Border Radius */
-  --radius-pill: 9999px;
+  /* Disciplined Radii */
+  --radius-pill: 14px;
   --radius-pill-expanded: 14px;
   --radius-card: 10px;
   --radius-popover: 12px;
@@ -99,136 +100,136 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --ui-bg: #f6f5f0;
-  --ui-bg-solid: #f6f5f0;
-  --ui-sidebar: #efeee8;
+  --ui-bg: #f6f5f2;
+  --ui-bg-solid: #f6f5f2;
+  --ui-sidebar: #efeee9;
   --ui-card: #ffffff;
-  --ui-card-hover: #fbfaf7;
+  --ui-card-hover: #faf9f6;
   --ui-card-elevated: #ffffff;
-  --ui-input: #f8f7f3;
+  --ui-input: #f8f7f4;
   --ui-input-hover: #ffffff;
-  --ui-border: rgba(18, 18, 20, 0.095);
-  --ui-border-strong: rgba(18, 18, 20, 0.18);
-  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --ui-border: rgba(23, 24, 28, 0.09);
+  --ui-border-strong: rgba(23, 24, 28, 0.16);
+  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
-  --orion-glass-bg: rgba(248, 247, 243, 0.97);
-  --orion-glass-border: rgba(18, 18, 20, 0.14);
-  --orion-surface-subtle: rgba(18, 18, 20, 0.05);
-  --orion-surface-user: #eae8e1;
-  --orion-shadow: 0 20px 48px rgba(18, 18, 20, 0.18), 0 2px 8px rgba(18, 18, 20, 0.08);
+  --orion-glass-bg: rgba(250, 249, 246, 0.97);
+  --orion-glass-border: rgba(23, 24, 28, 0.13);
+  --orion-surface-subtle: rgba(23, 24, 28, 0.045);
+  --orion-surface-user: #eceae3;
+  --orion-shadow: 0 18px 44px rgba(23, 24, 28, 0.14), 0 2px 6px rgba(23, 24, 28, 0.06);
 
-  --orion-text-primary: #141416;
-  --orion-text-secondary: #5c5b56;
-  --ui-text-tertiary: #84827a;
+  --orion-text-primary: #17181c;
+  --orion-text-secondary: #5c616c;
+  --ui-text-tertiary: #878c96;
 
-  --orion-accent: #141416;
-  --ui-accent-2: #b45309;
-  --ui-accent-grad: #141416;
-  --ui-accent-soft: rgba(20, 20, 22, 0.08);
-  --ui-accent-border: rgba(20, 20, 22, 0.28);
-  --ui-accent-text: #141416;
+  --orion-accent: #3d5a73;
+  --ui-accent-2: #946b2d;
+  --ui-accent-grad: #17181c;
+  --ui-accent-soft: rgba(61, 90, 115, 0.09);
+  --ui-accent-border: rgba(61, 90, 115, 0.25);
+  --ui-accent-text: #2c465c;
 
-  --ui-violet-soft: rgba(180, 83, 9, 0.10);
-  --ui-violet-border: rgba(180, 83, 9, 0.34);
-  --ui-violet-text: #92400e;
+  --ui-violet-soft: rgba(148, 107, 45, 0.09);
+  --ui-violet-border: rgba(148, 107, 45, 0.26);
+  --ui-violet-text: #7a5620;
 
-  --ui-success: #059669;
-  --ui-success-soft: rgba(5, 150, 105, 0.10);
-  --ui-success-border: rgba(5, 150, 105, 0.32);
-  --ui-success-text: #047857;
+  --ui-success: #2f7d57;
+  --ui-success-soft: rgba(47, 125, 87, 0.09);
+  --ui-success-border: rgba(47, 125, 87, 0.26);
+  --ui-success-text: #246345;
 
-  --ui-warn: #d97706;
-  --ui-warn-soft: rgba(217, 119, 6, 0.10);
-  --ui-warn-border: rgba(217, 119, 6, 0.34);
-  --ui-warn-text: #b45309;
+  --ui-warn: #9e6e24;
+  --ui-warn-soft: rgba(158, 110, 36, 0.09);
+  --ui-warn-border: rgba(158, 110, 36, 0.26);
+  --ui-warn-text: #7d5618;
 
-  --ui-danger: #dc2626;
-  --ui-danger-soft: rgba(220, 38, 38, 0.09);
-  --ui-danger-border: rgba(220, 38, 38, 0.30);
-  --ui-danger-text: #b91c1c;
+  --ui-danger: #b54545;
+  --ui-danger-soft: rgba(181, 69, 69, 0.08);
+  --ui-danger-border: rgba(181, 69, 69, 0.26);
+  --ui-danger-text: #943434;
 
-  --ui-switch-off: rgba(18, 18, 20, 0.18);
+  --ui-switch-off: rgba(23, 24, 28, 0.17);
   --ui-option-bg: #ffffff;
-  --ui-scrollbar: rgba(18, 18, 20, 0.18);
-  --ui-scrollbar-hover: rgba(18, 18, 20, 0.34);
+  --ui-scrollbar: rgba(23, 24, 28, 0.16);
+  --ui-scrollbar-hover: rgba(23, 24, 28, 0.28);
 
-  --code-bg: #efeee8;
-  --code-header-bg: #e6e4dc;
-  --code-border: rgba(18, 18, 20, 0.09);
-  --code-text: #1c1c1f;
-  --code-kw: #92400e;
-  --code-str: #047857;
-  --code-num: #b45309;
-  --code-cmt: #73726c;
-  --code-type: #1d4ed8;
+  --code-bg: #f1efe9;
+  --code-header-bg: #e7e5de;
+  --code-border: rgba(23, 24, 28, 0.085);
+  --code-text: #1c1e24;
+  --code-kw: #7d5618;
+  --code-str: #246345;
+  --code-num: #8c5327;
+  --code-cmt: #737780;
+  --code-type: #2c465c;
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     color-scheme: light;
 
-    --ui-bg: #f6f5f0;
-    --ui-bg-solid: #f6f5f0;
-    --ui-sidebar: #efeee8;
+    --ui-bg: #f6f5f2;
+    --ui-bg-solid: #f6f5f2;
+    --ui-sidebar: #efeee9;
     --ui-card: #ffffff;
-    --ui-card-hover: #fbfaf7;
+    --ui-card-hover: #faf9f6;
     --ui-card-elevated: #ffffff;
-    --ui-input: #f8f7f3;
+    --ui-input: #f8f7f4;
     --ui-input-hover: #ffffff;
-    --ui-border: rgba(18, 18, 20, 0.095);
-    --ui-border-strong: rgba(18, 18, 20, 0.18);
-    --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --ui-border: rgba(23, 24, 28, 0.09);
+    --ui-border-strong: rgba(23, 24, 28, 0.16);
+    --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
-    --orion-glass-bg: rgba(248, 247, 243, 0.97);
-    --orion-glass-border: rgba(18, 18, 20, 0.14);
-    --orion-surface-subtle: rgba(18, 18, 20, 0.05);
-    --orion-surface-user: #eae8e1;
-    --orion-shadow: 0 20px 48px rgba(18, 18, 20, 0.18), 0 2px 8px rgba(18, 18, 20, 0.08);
+    --orion-glass-bg: rgba(250, 249, 246, 0.97);
+    --orion-glass-border: rgba(23, 24, 28, 0.13);
+    --orion-surface-subtle: rgba(23, 24, 28, 0.045);
+    --orion-surface-user: #eceae3;
+    --orion-shadow: 0 18px 44px rgba(23, 24, 28, 0.14), 0 2px 6px rgba(23, 24, 28, 0.06);
 
-    --orion-text-primary: #141416;
-    --orion-text-secondary: #5c5b56;
-    --ui-text-tertiary: #84827a;
+    --orion-text-primary: #17181c;
+    --orion-text-secondary: #5c616c;
+    --ui-text-tertiary: #878c96;
 
-    --orion-accent: #141416;
-    --ui-accent-2: #b45309;
-    --ui-accent-grad: #141416;
-    --ui-accent-soft: rgba(20, 20, 22, 0.08);
-    --ui-accent-border: rgba(20, 20, 22, 0.28);
-    --ui-accent-text: #141416;
+    --orion-accent: #3d5a73;
+    --ui-accent-2: #946b2d;
+    --ui-accent-grad: #17181c;
+    --ui-accent-soft: rgba(61, 90, 115, 0.09);
+    --ui-accent-border: rgba(61, 90, 115, 0.25);
+    --ui-accent-text: #2c465c;
 
-    --ui-violet-soft: rgba(180, 83, 9, 0.10);
-    --ui-violet-border: rgba(180, 83, 9, 0.34);
-    --ui-violet-text: #92400e;
+    --ui-violet-soft: rgba(148, 107, 45, 0.09);
+    --ui-violet-border: rgba(148, 107, 45, 0.26);
+    --ui-violet-text: #7a5620;
 
-    --ui-success: #059669;
-    --ui-success-soft: rgba(5, 150, 105, 0.10);
-    --ui-success-border: rgba(5, 150, 105, 0.32);
-    --ui-success-text: #047857;
+    --ui-success: #2f7d57;
+    --ui-success-soft: rgba(47, 125, 87, 0.09);
+    --ui-success-border: rgba(47, 125, 87, 0.26);
+    --ui-success-text: #246345;
 
-    --ui-warn: #d97706;
-    --ui-warn-soft: rgba(217, 119, 6, 0.10);
-    --ui-warn-border: rgba(217, 119, 6, 0.34);
-    --ui-warn-text: #b45309;
+    --ui-warn: #9e6e24;
+    --ui-warn-soft: rgba(158, 110, 36, 0.09);
+    --ui-warn-border: rgba(158, 110, 36, 0.26);
+    --ui-warn-text: #7d5618;
 
-    --ui-danger: #dc2626;
-    --ui-danger-soft: rgba(220, 38, 38, 0.09);
-    --ui-danger-border: rgba(220, 38, 38, 0.30);
-    --ui-danger-text: #b91c1c;
+    --ui-danger: #b54545;
+    --ui-danger-soft: rgba(181, 69, 69, 0.08);
+    --ui-danger-border: rgba(181, 69, 69, 0.26);
+    --ui-danger-text: #943434;
 
-    --ui-switch-off: rgba(18, 18, 20, 0.18);
+    --ui-switch-off: rgba(23, 24, 28, 0.17);
     --ui-option-bg: #ffffff;
-    --ui-scrollbar: rgba(18, 18, 20, 0.18);
-    --ui-scrollbar-hover: rgba(18, 18, 20, 0.34);
+    --ui-scrollbar: rgba(23, 24, 28, 0.16);
+    --ui-scrollbar-hover: rgba(23, 24, 28, 0.28);
 
-    --code-bg: #efeee8;
-    --code-header-bg: #e6e4dc;
-    --code-border: rgba(18, 18, 20, 0.09);
-    --code-text: #1c1c1f;
-    --code-kw: #92400e;
-    --code-str: #047857;
-    --code-num: #b45309;
-    --code-cmt: #73726c;
-    --code-type: #1d4ed8;
+    --code-bg: #f1efe9;
+    --code-header-bg: #e7e5de;
+    --code-border: rgba(23, 24, 28, 0.085);
+    --code-text: #1c1e24;
+    --code-kw: #7d5618;
+    --code-str: #246345;
+    --code-num: #8c5327;
+    --code-cmt: #737780;
+    --code-type: #2c465c;
   }
 }
 
@@ -266,11 +267,11 @@ textarea:not(.orion-pill-input):focus-visible {
   box-shadow: none;
 }
 
-/* Shared Glass & Surface Primitives */
+/* Calm Matte Surface Primitives */
 .orion-glass {
   background: var(--orion-glass-bg);
-  backdrop-filter: blur(26px) saturate(185%);
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
   border: 1px solid var(--orion-glass-border);
   box-shadow: var(--ui-specular), var(--orion-shadow);
 }
@@ -279,7 +280,6 @@ textarea:not(.orion-pill-input):focus-visible {
   background: var(--ui-bg);
   color: var(--orion-text-primary);
   border: 1px solid var(--ui-border);
-  box-shadow: var(--ui-specular);
   box-sizing: border-box;
 }
 
@@ -296,14 +296,13 @@ textarea:not(.orion-pill-input):focus-visible {
 .orion-card {
   background: var(--ui-card);
   border: 1px solid var(--ui-border);
-  box-shadow: var(--ui-specular);
   border-radius: var(--radius-card);
 }
 
+/* Elevated tonal highlight card — zero colored gradient wash */
 .orion-card-accent {
-  background: linear-gradient(145deg, var(--ui-accent-soft) 0%, var(--ui-violet-soft) 100%);
-  border: 1px solid var(--ui-accent-border);
-  box-shadow: var(--ui-specular);
+  background: var(--ui-card-elevated);
+  border: 1px solid var(--ui-border-strong);
   border-radius: var(--radius-card);
 }
 
@@ -325,9 +324,10 @@ textarea:not(.orion-pill-input):focus-visible {
   color: var(--ui-text-tertiary);
 }
 
+/* Calm matte indicator dot — zero neon glow */
 .orion-orb {
-  background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 100%);
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.20), 0 0 12px rgba(56, 189, 248, 0.45);
+  background: var(--orion-accent);
+  box-shadow: 0 0 0 2px var(--ui-accent-soft);
 }
 
 .orion-mono {
@@ -335,22 +335,22 @@ textarea:not(.orion-pill-input):focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Restrained high-contrast autonomous mode badge — zero gold gradient slop */
 .orion-omega-active {
-  background: linear-gradient(135deg, #f59e0b 0%, #fbbf24 100%);
-  border-color: rgba(251, 191, 36, 0.85);
-  color: #090a0d;
-  box-shadow: 0 0 14px rgba(245, 158, 11, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  background: var(--ui-accent-grad);
+  border-color: transparent;
+  color: var(--ui-bg-solid);
 }
 
 .orion-input {
   background: var(--ui-input);
   border: 1px solid var(--ui-border-strong);
   color: var(--orion-text-primary);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 6px 10px;
   font-size: 12px;
   outline: none;
-  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
 .orion-input:hover {
@@ -359,7 +359,7 @@ textarea:not(.orion-pill-input):focus-visible {
 
 .orion-input:focus {
   border-color: var(--orion-accent);
-  box-shadow: 0 0 0 3px var(--ui-accent-soft);
+  box-shadow: 0 0 0 2px var(--ui-accent-soft);
 }
 
 .orion-input option {
@@ -367,13 +367,13 @@ textarea:not(.orion-pill-input):focus-visible {
   color: var(--orion-text-primary);
 }
 
-/* Unified Button Variants */
+/* Disciplined Button Variants */
 .orion-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 500;
@@ -381,7 +381,7 @@ textarea:not(.orion-pill-input):focus-visible {
   color: var(--orion-text-primary);
   background: var(--ui-card-hover);
   border: 1px solid var(--ui-border-strong);
-  transition: transform 110ms ease, background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  transition: background-color 130ms ease, border-color 130ms ease, opacity 130ms ease;
 }
 
 .orion-btn:hover:not(:disabled) {
@@ -389,12 +389,8 @@ textarea:not(.orion-pill-input):focus-visible {
   background: var(--orion-surface-subtle);
 }
 
-.orion-btn:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
 .orion-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -403,13 +399,12 @@ textarea:not(.orion-pill-input):focus-visible {
   border-color: transparent;
   color: var(--ui-bg-solid);
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
 
 .orion-btn-primary:hover:not(:disabled) {
   background: var(--ui-accent-grad);
   border-color: transparent;
-  opacity: 0.90;
+  opacity: 0.88;
 }
 
 .orion-btn-soft {
@@ -431,10 +426,10 @@ textarea:not(.orion-pill-input):focus-visible {
 }
 
 .orion-btn-success-solid {
-  background: linear-gradient(135deg, #22c55e, #16a34a);
+  background: var(--ui-accent-grad);
   border-color: transparent;
-  color: #ffffff;
-  box-shadow: 0 4px 14px rgba(34, 197, 94, 0.28);
+  color: var(--ui-bg-solid);
+  font-weight: 600;
 }
 
 .orion-btn-danger {
@@ -444,7 +439,7 @@ textarea:not(.orion-pill-input):focus-visible {
 }
 
 .orion-btn-danger-solid {
-  background: #dc2626;
+  background: var(--ui-danger);
   border-color: transparent;
   color: #ffffff;
 }
@@ -461,24 +456,20 @@ textarea:not(.orion-pill-input):focus-visible {
   color: var(--orion-text-primary);
 }
 
-/* Provider / Option Pill Chips */
+/* Option Chips */
 .orion-chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 5px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   background: var(--ui-card);
   border: 1px solid var(--ui-border);
   color: var(--orion-text-secondary);
-  transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 110ms ease-out;
-}
-
-.orion-chip:active {
-  transform: scale(0.97);
+  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
 }
 
 .orion-chip:hover {
@@ -490,8 +481,7 @@ textarea:not(.orion-pill-input):focus-visible {
 .orion-chip-active {
   background: var(--ui-accent-soft);
   border-color: var(--ui-accent-border);
-  color: var(--ui-accent-text);
-  box-shadow: 0 0 0 1px var(--ui-accent-soft);
+  color: var(--orion-text-primary);
 }
 
 .orion-chip-dashed {
@@ -512,13 +502,13 @@ textarea:not(.orion-pill-input):focus-visible {
   justify-content: center;
   width: 28px;
   height: 28px;
-  border-radius: 9999px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--orion-text-secondary);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
 }
 
 .orion-icon-btn:hover:not(:disabled) {
@@ -538,12 +528,12 @@ textarea:not(.orion-pill-input):focus-visible {
   color: var(--ui-danger-text);
 }
 
-/* Custom Range Slider */
+/* Range Slider */
 .orion-range {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 5px;
+  height: 4px;
   border-radius: 9999px;
   background: var(--ui-switch-off);
   outline: none;
@@ -553,23 +543,18 @@ textarea:not(.orion-pill-input):focus-visible {
 .orion-range::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 9999px;
-  background: #ffffff;
-  border: 2px solid var(--orion-accent);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
-  transition: transform 120ms ease;
+  background: var(--orion-text-primary);
+  border: 2px solid var(--ui-bg-solid);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
-.orion-range::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
-}
-
-/* Sleek macOS-style Thin Scrollbar */
+/* Minimal Scrollbar */
 .orion-scroll::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 .orion-scroll::-webkit-scrollbar-track {
@@ -579,14 +564,10 @@ textarea:not(.orion-pill-input):focus-visible {
 .orion-scroll::-webkit-scrollbar-thumb {
   background: var(--ui-scrollbar);
   border-radius: 9999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 .orion-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--ui-scrollbar-hover);
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 /* Markdown & Syntax Highlighting */
@@ -618,19 +599,19 @@ textarea:not(.orion-pill-input):focus-visible {
 
 .stream-caret {
   display: inline-block;
-  width: 7px;
-  height: 14px;
+  width: 6px;
+  height: 13px;
   margin-left: 3px;
-  border-radius: 2px;
+  border-radius: 1.5px;
   vertical-align: -2px;
   background: var(--orion-accent);
-  animation: caret-blink 0.9s ease-in-out infinite;
+  animation: caret-blink 1s ease-in-out infinite;
 }
 
 @keyframes caret-blink {
   0%,
   100% {
-    opacity: 1;
+    opacity: 0.9;
   }
   50% {
     opacity: 0.2;

@@ -1,42 +1,42 @@
 :root,
 :root[data-theme="dark"] {
-  --t-bg: rgba(13, 14, 17, 0.96);
-  --t-border: rgba(244, 243, 239, 0.14);
-  --t-text: #f4f3ef;
-  --t-muted: #9a9891;
-  --t-ghost-bg: rgba(244, 243, 239, 0.07);
-  --t-ghost-hover: rgba(244, 243, 239, 0.12);
-  --t-primary-bg: #f4f3ef;
-  --t-primary-text: #0d0e11;
-  --t-accent: #d97706;
-  --t-shadow: 0 20px 52px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --t-bg: rgba(14, 15, 19, 0.96);
+  --t-border: rgba(236, 238, 242, 0.12);
+  --t-text: #eceef2;
+  --t-muted: #9198a6;
+  --t-ghost-bg: rgba(236, 238, 242, 0.06);
+  --t-ghost-hover: rgba(236, 238, 242, 0.11);
+  --t-primary-bg: #eceef2;
+  --t-primary-text: #0c0d10;
+  --t-accent: #7c98b6;
+  --t-shadow: 0 18px 44px rgba(0, 0, 0, 0.56);
 }
 
 :root[data-theme="light"] {
-  --t-bg: rgba(248, 247, 243, 0.97);
-  --t-border: rgba(18, 18, 20, 0.14);
-  --t-text: #141416;
-  --t-muted: #5c5b56;
-  --t-ghost-bg: rgba(18, 18, 20, 0.055);
-  --t-ghost-hover: rgba(18, 18, 20, 0.1);
-  --t-primary-bg: #141416;
-  --t-primary-text: #f6f5f0;
-  --t-accent: #b45309;
-  --t-shadow: 0 16px 40px rgba(18, 18, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --t-bg: rgba(250, 249, 246, 0.97);
+  --t-border: rgba(23, 24, 28, 0.12);
+  --t-text: #17181c;
+  --t-muted: #5c616c;
+  --t-ghost-bg: rgba(23, 24, 28, 0.05);
+  --t-ghost-hover: rgba(23, 24, 28, 0.09);
+  --t-primary-bg: #17181c;
+  --t-primary-text: #f6f5f2;
+  --t-accent: #3d5a73;
+  --t-shadow: 0 14px 34px rgba(23, 24, 28, 0.14);
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --t-bg: rgba(248, 247, 243, 0.97);
-    --t-border: rgba(18, 18, 20, 0.14);
-    --t-text: #141416;
-    --t-muted: #5c5b56;
-    --t-ghost-bg: rgba(18, 18, 20, 0.055);
-    --t-ghost-hover: rgba(18, 18, 20, 0.1);
-    --t-primary-bg: #141416;
-    --t-primary-text: #f6f5f0;
-    --t-accent: #b45309;
-    --t-shadow: 0 16px 40px rgba(18, 18, 20, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    --t-bg: rgba(250, 249, 246, 0.97);
+    --t-border: rgba(23, 24, 28, 0.12);
+    --t-text: #17181c;
+    --t-muted: #5c616c;
+    --t-ghost-bg: rgba(23, 24, 28, 0.05);
+    --t-ghost-hover: rgba(23, 24, 28, 0.09);
+    --t-primary-bg: #17181c;
+    --t-primary-text: #f6f5f2;
+    --t-accent: #3d5a73;
+    --t-shadow: 0 14px 34px rgba(23, 24, 28, 0.14);
   }
 }
 
@@ -49,7 +49,7 @@ body {
   background: transparent;
   overflow: hidden;
   user-select: none;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", system-ui, sans-serif;
+  font-family: "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
 }
 
 .toast-card {
@@ -58,10 +58,10 @@ body {
   margin: 6px;
   padding: 12px 14px 13px;
   box-sizing: border-box;
-  border-radius: 15px;
+  border-radius: 12px;
   background: var(--t-bg);
-  backdrop-filter: blur(26px) saturate(185%);
-  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
   border: 1px solid var(--t-border);
   box-shadow: var(--t-shadow);
   color: var(--t-text);
@@ -69,7 +69,7 @@ body {
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
-  animation: slide-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: slide-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .toast-head {
@@ -79,11 +79,10 @@ body {
 }
 
 .toast-orb {
-  width: 9px;
-  height: 9px;
+  width: 7px;
+  height: 7px;
   border-radius: 9999px;
   background: var(--t-accent);
-  box-shadow: 0 0 0 2.5px rgba(217, 119, 6, 0.22);
   flex-shrink: 0;
 }
 
@@ -112,7 +111,7 @@ body {
 .toast-msg {
   margin: 0;
   font-size: 11.5px;
-  line-height: 1.42;
+  line-height: 1.44;
   color: var(--t-muted);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -126,28 +125,23 @@ body {
 }
 
 .toast-btn {
-  border-radius: 8px;
+  border-radius: 7px;
   padding: 5px 11px;
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: transform 110ms ease, filter 140ms ease, background 140ms ease;
-}
-
-.toast-btn:active {
-  transform: scale(0.97);
+  transition: opacity 130ms ease, background 130ms ease;
 }
 
 .toast-btn.primary {
   background: var(--t-primary-bg);
   color: var(--t-primary-text);
   font-weight: 600;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
 
 .toast-btn.primary:hover {
-  opacity: 0.9;
+  opacity: 0.88;
 }
 
 .toast-btn.ghost {
@@ -164,7 +158,7 @@ body {
   position: absolute;
   left: 0;
   bottom: 0;
-  height: 2px;
+  height: 1.5px;
   width: 100%;
   background: var(--t-accent);
   transform-origin: left center;
@@ -175,21 +169,11 @@ body {
 }
 
 @keyframes countdown {
-  from {
-    transform: scaleX(1);
-  }
-  to {
-    transform: scaleX(0);
-  }
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
 }
 
 @keyframes slide-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }

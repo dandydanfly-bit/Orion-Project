@@ -73,37 +73,76 @@ pub fn recommend_local_model(total_ram_gb: f64) -> (String, String) {
 }
 
 #[cfg(target_os = "windows")]
-fn detect_gpu_name() -> Option<String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub fn detect_gpu_name() -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ,
+    };
+
     static GPU_CACHE: OnceLock<Option<String>> = OnceLock::new();
     GPU_CACHE
         .get_or_init(|| {
-            let output = std::process::Command::new("powershell")
-                .creation_flags(CREATE_NO_WINDOW)
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ' / '",
-                ])
-                .output()
-                .ok()?;
-            if !output.status.success() {
-                return None;
+            let mut names: Vec<String> = Vec::new();
+            let val_name: Vec<u16> = "DriverDesc\0".encode_utf16().collect();
+            for idx in 0..8u32 {
+                let subkey = format!(
+                    "SYSTEM\\CurrentControlSet\\Control\\Class\\{{4d36e968-e325-11ce-bfc1-08002be10318}}\\{idx:04}\0"
+                );
+                let subkey_w: Vec<u16> = subkey.encode_utf16().collect();
+                let mut hkey: HKEY = std::ptr::null_mut();
+                let status = unsafe {
+                    RegOpenKeyExW(
+                        HKEY_LOCAL_MACHINE,
+                        subkey_w.as_ptr(),
+                        0,
+                        KEY_READ,
+                        &mut hkey,
+                    )
+                };
+                if status != 0 || hkey.is_null() {
+                    continue;
+                }
+                let mut reg_type: u32 = 0;
+                let mut buf = vec![0u16; 256];
+                let mut byte_len = (buf.len() * 2) as u32;
+                let q = unsafe {
+                    RegQueryValueExW(
+                        hkey,
+                        val_name.as_ptr(),
+                        std::ptr::null_mut(),
+                        &mut reg_type,
+                        buf.as_mut_ptr() as *mut u8,
+                        &mut byte_len,
+                    )
+                };
+                unsafe {
+                    RegCloseKey(hkey);
+                }
+                if q == 0 && reg_type == REG_SZ && byte_len >= 2 {
+                    let units = (byte_len as usize / 2).min(buf.len());
+                    let s = String::from_utf16_lossy(&buf[..units])
+                        .trim_end_matches('\0')
+                        .trim()
+                        .to_string();
+                    let lower = s.to_ascii_lowercase();
+                    if !s.is_empty()
+                        && !lower.contains("microsoft basic")
+                        && !names.iter().any(|existing| existing.eq_ignore_ascii_case(&s))
+                    {
+                        names.push(s);
+                    }
+                }
             }
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if text.is_empty() {
+            if names.is_empty() {
                 None
             } else {
-                Some(text)
+                Some(names.join(" / "))
             }
         })
         .clone()
 }
 
 #[cfg(not(target_os = "windows"))]
-fn detect_gpu_name() -> Option<String> {
+pub fn detect_gpu_name() -> Option<String> {
     None
 }
 

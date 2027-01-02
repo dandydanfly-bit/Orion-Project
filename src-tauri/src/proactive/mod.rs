@@ -183,48 +183,13 @@ async fn refine_offer_with_fast_model(
     }
 }
 
-/// Generates a concise, context-aware initiative recommendation for the active Orion cursor.
-fn build_contextual_cursor_hint(win: &ActiveWindowInfo) -> String {
-    let app = win.app_name.to_ascii_lowercase();
-    let title = win.title.to_ascii_lowercase();
-    if app.contains("code")
-        || title.contains("antigravity")
-        || title.contains("visual studio")
-        || title.contains("cursor")
-        || title.contains(".rs")
-        || title.contains(".ts")
-    {
-        "Lagi ngoding — mau aku bantu review, debug, atau jalankan perintah?".to_string()
-    } else if app.contains("chrome")
-        || app.contains("msedge")
-        || app.contains("firefox")
-        || app.contains("brave")
-    {
-        if title.contains("youtube") {
-            "Nonton YouTube — mau aku bantu rangkum atau cari video lain?".to_string()
-        } else {
-            "Browsing — mau aku rangkum halaman ini atau buka tab baru?".to_string()
-        }
-    } else if title.contains("word")
-        || title.contains("notion")
-        || title.contains("notepad")
-        || title.contains("docs")
-    {
-        "Lagi menulis — mau aku bantu rapikan atau terjemahkan?".to_string()
-    } else if app.contains("terminal") || app.contains("powershell") || app.contains("cmd") {
-        "Di terminal — mau aku bantu jalankan atau periksa perintah?".to_string()
-    } else {
-        "Orion siap bantu — ketuk 2×Ctrl atau bicara untuk arahkan komputer.".to_string()
-    }
-}
-
-/// Spawns lightweight proactive context watcher + active initiative cursor + offline auto-reconnect (`NFR-06`).
+/// Spawns lightweight proactive context watcher + offline auto-reconnect (`NFR-06`).
+/// Stays completely quiet during normal work — never floats unprompted patrol tooltips over apps.
 pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut offline_ticks: u32 = 0;
-        let mut patrol_tick: u32 = 0;
 
         loop {
             interval.tick().await;
@@ -235,9 +200,7 @@ pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
                 privacy_paused,
                 cooldown_mins,
                 is_offline,
-                is_idle,
                 show_cursor,
-                proactive_cursor,
             ) = {
                 let guard = state.inner.read().await;
                 (
@@ -248,9 +211,7 @@ pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
                         && !guard.is_allow_once_active(),
                     guard.preferences.proactive_cooldown_mins,
                     guard.active_activity == Some(crate::state::OrionStatus::Offline),
-                    guard.active_activity.is_none(),
                     guard.preferences.ai_cursor_enabled,
-                    guard.preferences.proactive_cursor_enabled,
                 )
             };
 
@@ -311,40 +272,6 @@ pub fn spawn_proactive_and_recovery_loop(app: AppHandle, state: AppState) {
                     }
                     // Show non-focus-stealing toast window in bottom-right corner.
                     crate::show_toast_window(&app);
-                } else if show_cursor && proactive_cursor && is_idle && !snoozed && !privacy_paused {
-                    // Active Initiative Cursor: smoothly patrols screen margins and offers
-                    // contextual help hints without blocking clicks or stealing focus.
-                    patrol_tick = patrol_tick.wrapping_add(1);
-                    if patrol_tick % 2 == 0 {
-                        let step = ((patrol_tick / 2) % 4) as usize;
-                        let anchors = [(0.84, 0.20), (0.86, 0.50), (0.80, 0.74), (0.14, 0.24)];
-                        let (rx, ry) = anchors[step];
-                        let (sw, sh) = crate::primary_screen_logical_size(&app);
-                        let hint = build_contextual_cursor_hint(&win);
-                        {
-                            let mut guard = state.inner.write().await;
-                            guard.cursor_x = (sw * rx).clamp(48.0, (sw - 120.0).max(48.0));
-                            guard.cursor_y = (sh * ry).clamp(48.0, (sh - 80.0).max(48.0));
-                            guard.cursor_mode = CursorMode::Pointing;
-                            guard.cursor_hint = Some(hint);
-                        }
-                        state.emit_cursor(&app).await;
-                    } else {
-                        // Softly clear hint on alternate ticks so screen stays calm.
-                        let had_hint = {
-                            let mut guard = state.inner.write().await;
-                            if guard.cursor_hint.is_some() {
-                                guard.cursor_mode = CursorMode::Idle;
-                                guard.cursor_hint = None;
-                                true
-                            } else {
-                                false
-                            }
-                        };
-                        if had_hint {
-                            state.emit_cursor(&app).await;
-                        }
-                    }
                 }
             }
         }
