@@ -3292,7 +3292,7 @@ dependencies = [
 
 [[package]]
 name = "orion"
-version = "4.0.0"
+version = "5.0.0"
 dependencies = [
  "active-win-pos-rs",
  "async-trait",
