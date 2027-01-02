@@ -631,8 +631,8 @@ export function SettingsApp() {
                 </div>
                 <div className="border-t orion-divider">
                   <Toggle
-                    label="Loop Otonom Multi-Putaran (Visual ReAct)"
-                    hint="Orion melihat hasil & screenshot terbaru lalu otomatis mengoreksi/melanjutkan sampai selesai (maks. batas putaran & 60d)."
+                    label="Loop Otonom Multi-Putaran (J.A.R.V.I.S. Visual ReAct)"
+                    hint="Orion melihat hasil & screenshot terbaru, mengeksekusi Swarm Paralel 10 agen, dan mengoreksi diri sampai selesai (maks. 20 putaran / 300d)."
                     checked={prefs.autonomous_loop_enabled ?? true}
                     onChange={(v) => void savePrefs({ autonomous_loop_enabled: v })}
                   />
@@ -645,8 +645,8 @@ export function SettingsApp() {
                         <input
                           type="range"
                           min={1}
-                          max={12}
-                          value={prefs.max_agent_steps ?? 6}
+                          max={20}
+                          value={prefs.max_agent_steps ?? 10}
                           onChange={(e) =>
                             void savePrefs({ max_agent_steps: Number(e.target.value) })
                           }

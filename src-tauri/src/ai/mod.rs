@@ -16,9 +16,9 @@ const MAX_TEXT_ATTACHMENT_BYTES: usize = 120_000;
 use crate::state::{ProviderConfig, ProviderKind};
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
-You are Orion, a calm, concise personal OS-level AI companion. \
+You are Orion, a calm, ultra-capable personal OS-level AI companion inspired by J.A.R.V.I.S. \
 Match the user's language automatically (Indonesian, English, Mandarin, or Tagalog). \
-Be helpful, direct, and easy to scan inside a compact floating pill.";
+Be proactive, decisive, and concise inside the compact floating pill: execute desktop requests end-to-end with real tools, verify results, and report clearly.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Attachment {
@@ -110,6 +110,16 @@ impl AiError {
                 status: code,
                 message: body.chars().take(260).collect(),
             },
+        }
+    }
+
+    /// Returns true when the error is transient (server busy, rate-limited, gateway/timeout)
+    /// and safe to retry or fail over to a backup model/provider automatically.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::RateLimited | Self::Timeout | Self::Network(_) => true,
+            Self::Api { status, .. } => matches!(*status, 408 | 429 | 500 | 502 | 503 | 504 | 529),
+            _ => false,
         }
     }
 }
@@ -663,5 +673,80 @@ mod tests {
         let b302 = spawn_one_shot_http("302 Found\r\nLocation: http://127.0.0.1:9999/secret", "text/plain", String::new());
         let p302 = OpenAiCompatProvider::new("t".into(), b302, "m".into(), Some("k".into()));
         assert!(matches!(p302.test_connection().await, Err(AiError::Api { status: 302, .. })));
+    }
+
+    #[test]
+    fn classifies_transient_errors_for_retry_and_failover() {
+        use super::AiError;
+        assert!(AiError::RateLimited.is_transient());
+        assert!(AiError::Timeout.is_transient());
+        assert!(AiError::Api { status: 503, message: "busy".into() }.is_transient());
+        assert!(AiError::Api { status: 502, message: "bad gw".into() }.is_transient());
+        assert!(!AiError::Unauthorized(401).is_transient());
+        assert!(!AiError::MissingApiKey.is_transient());
+        assert!(!AiError::Api { status: 400, message: "bad req".into() }.is_transient());
+    }
+
+    #[tokio::test]
+    async fn integration_openai_compat_recovers_from_404_no_tool_endpoints() {
+        use super::{openai_compat::OpenAiCompatProvider, AiProvider, ChatRequest, ToolDefinition};
+        use serde_json::json;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        std::thread::spawn(move || {
+            // Request 1: reject with OpenRouter-style 404 for tool use
+            if let Ok((mut s1, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s1.read(&mut buf);
+                let body = r#"{"error":{"message":"No endpoints found that support tool use","code":404}}"#;
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s1.write_all(resp.as_bytes());
+            }
+            // Request 2: succeed cleanly without tools
+            if let Ok((mut s2, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = s2.read(&mut buf);
+                let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Fallback OK!\"}}]}\n\ndata: [DONE]\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = s2.write_all(resp.as_bytes());
+            }
+        });
+
+        let provider = OpenAiCompatProvider::new(
+            "openrouter".into(),
+            format!("http://{addr}"),
+            "openrouter/free".into(),
+            Some("k".into()),
+        );
+        let resp = provider
+            .stream_chat_turn(
+                ChatRequest {
+                    system_prompt: String::new(),
+                    user_message: "hi".into(),
+                    screen_context: None,
+                    dropped_files: Vec::new(),
+                    history: Vec::new(),
+                    tools: vec![ToolDefinition {
+                        name: "get_weather".into(),
+                        description: "weather".into(),
+                        parameters: json!({"type": "object", "properties": {}}),
+                    }],
+                },
+                Box::new(|_| {}),
+            )
+            .await
+            .expect("should recover from 404 tool error");
+        assert_eq!(resp.text, "Fallback OK!");
     }
 }

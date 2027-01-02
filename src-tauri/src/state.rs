@@ -226,7 +226,7 @@ fn default_privacy_level() -> PrivacyLevel {
 }
 
 fn default_six_u8() -> u8 {
-    6
+    10
 }
 
 fn default_cursor_color() -> String {
@@ -330,7 +330,7 @@ impl Default for OrionPreferences {
             daily_token_budget: 0,
             full_access_mode: false,
             autonomous_loop_enabled: true,
-            max_agent_steps: 6,
+            max_agent_steps: 10,
         }
     }
 }
@@ -691,7 +691,7 @@ impl CoreState {
             daily_token_budget: self.preferences.daily_token_budget,
             full_access_mode: self.preferences.full_access_mode,
             autonomous_loop_enabled: self.preferences.autonomous_loop_enabled,
-            max_agent_steps: self.preferences.max_agent_steps.clamp(1, 12),
+            max_agent_steps: self.preferences.max_agent_steps.clamp(1, 20),
         }
     }
 }

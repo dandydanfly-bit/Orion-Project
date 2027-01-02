@@ -30,7 +30,12 @@ impl OpenAiCompatProvider {
         }
     }
 
-    fn apply_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    fn apply_auth(&self, mut builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        if self.base_url.to_ascii_lowercase().contains("openrouter.ai") {
+            builder = builder
+                .header("HTTP-Referer", "https://github.com/dandydanfly-bit/Orion-Project")
+                .header("X-Title", "Orion Desktop Companion");
+        }
         if let Some(key) = &self.api_key {
             if !key.trim().is_empty() {
                 return builder.bearer_auth(key);
@@ -238,25 +243,29 @@ impl AiProvider for OpenAiCompatProvider {
             .await
             .map_err(AiError::from_reqwest)?;
 
-        // Up to 2 automatic HTTP 400 recoveries:
-        // (a) text-only model rejects image_url -> retry plain string + surface honest note
-        // (b) model does not support native tools -> retry without tools (XML fallback takes over)
+        // Up to 2 automatic HTTP 400/404/422 recoveries:
+        // (a) text-only model/route rejects image_url -> retry plain string + surface honest note
+        // (b) model/route does not support native tools -> retry without tools (XML fallback takes over)
         for _ in 0..2 {
-            if res.status().as_u16() != 400 {
+            let code = res.status().as_u16();
+            if !matches!(code, 400 | 404 | 422) {
                 break;
             }
+            let status_code = res.status();
             let err_body = res.text().await.unwrap_or_default();
             let err_lower = err_body.to_ascii_lowercase();
             let image_err = !text_only
                 && has_attachments
                 && (err_lower.contains("must be a string")
                     || err_lower.contains("image_url")
+                    || err_lower.contains("image input")
                     || err_lower.contains("vision")
                     || err_lower.contains("multimodal"));
             let tool_err = include_tools
                 && (err_lower.contains("tool")
                     || err_lower.contains("function")
-                    || err_lower.contains("tool_choice"));
+                    || err_lower.contains("tool_choice")
+                    || (code == 404 && err_lower.contains("no endpoints found")));
 
             if image_err || tool_err {
                 if image_err {
@@ -273,7 +282,7 @@ impl AiProvider for OpenAiCompatProvider {
                     .await
                     .map_err(AiError::from_reqwest)?;
             } else {
-                return Err(AiError::from_status(reqwest::StatusCode::BAD_REQUEST, err_body));
+                return Err(AiError::from_status(status_code, err_body));
             }
         }
 

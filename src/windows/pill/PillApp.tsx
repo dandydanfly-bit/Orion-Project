@@ -208,6 +208,8 @@ export function PillApp() {
               proactive_cursor_enabled: prefs.proactive_cursor_enabled,
               agent_mode: prefs.agent_mode,
               full_access_mode: prefs.full_access_mode,
+              confirm_dangerous_actions: prefs.confirm_dangerous_actions,
+              max_ai_cursors: prefs.max_ai_cursors,
               autonomous_loop_enabled: prefs.autonomous_loop_enabled,
               max_agent_steps: prefs.max_agent_steps,
             }
@@ -268,10 +270,10 @@ export function PillApp() {
   }, []);
 
   useEffect(() => {
-    if (scrollRef.current && (streaming || messages.length > 0)) {
+    if (scrollRef.current && (streaming || messages.length > 0 || agentPlan || error || pendingConfirm)) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [streamingText, messages.length, streaming]);
+  }, [streamingText, messages.length, streaming, agentPlan, agentActions.length, error, pendingConfirm]);
 
   useEffect(() => {
     const hasPanel = Boolean(
@@ -645,9 +647,9 @@ export function PillApp() {
           placeholder={
             dragging
               ? "Lepaskan file/gambar di sini…"
-              : "Tanya Orion, geser file, atau paste screenshot…"
+              : "Tanya Orion atau beri perintah…"
           }
-          className="orion-pill-input flex-1 bg-transparent outline-none resize-none text-[13.5px] leading-6"
+          className="orion-pill-input flex-1 min-w-0 bg-transparent outline-none resize-none text-[13.5px] leading-6 overflow-x-hidden whitespace-nowrap"
           style={{ color: "var(--orion-text-primary)" }}
           autoFocus
         />
@@ -935,7 +937,14 @@ export function PillApp() {
                       onClick={() => {
                         const act = pendingConfirm.action;
                         setPendingConfirm(null);
-                        void orionIpc.executeAgentAction(act).catch((e) => setError(String(e)));
+                        setError(null);
+                        void orionIpc
+                          .executeAgentAction(act)
+                          .then((res) => {
+                            setAgentPlan(null);
+                            setAgentActions((prev) => [...prev.slice(-11), res]);
+                          })
+                          .catch((e) => setError(String(e)));
                       }}
                       className="orion-btn orion-btn-success !py-1 !px-2.5 !text-[11px]"
                     >
@@ -1074,14 +1083,26 @@ export function PillApp() {
 
               {error && (
                 <div
-                  className="text-xs px-3 py-2 rounded-xl border"
+                  className="text-xs px-3 py-2 rounded-xl border flex items-start justify-between gap-2"
                   style={{
                     background: "var(--ui-danger-soft)",
                     borderColor: "var(--ui-danger-border)",
                     color: "var(--ui-danger-text)",
                   }}
                 >
-                  {error}
+                  <span className="break-words min-w-0 flex-1">{error}</span>
+                  {!streaming && messages.some((m) => m.role === "user") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lastUser = [...messages].reverse().find((m) => m.role === "user");
+                        if (lastUser) void dispatchPromptText(lastUser.content);
+                      }}
+                      className="orion-btn !py-0.5 !px-2 !text-[10.5px] shrink-0"
+                    >
+                      Coba Lagi
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -1153,6 +1174,39 @@ export function PillApp() {
                 })}
                 <button
                   type="button"
+                  onClick={() => {
+                    const isJarvis =
+                      appState?.agent_mode === "takeover" &&
+                      Boolean(appState?.full_access_mode) &&
+                      !appState?.confirm_dangerous_actions;
+                    void orionIpc
+                      .setJarvisMode(!isJarvis)
+                      .then((s) => setAppState(s))
+                      .catch(() => {});
+                  }}
+                  className="px-1.5 py-0.5 rounded text-[9.5px] uppercase tracking-wider font-bold cursor-pointer border transition-all"
+                  style={
+                    appState?.agent_mode === "takeover" &&
+                    appState?.full_access_mode &&
+                    !appState?.confirm_dangerous_actions
+                      ? {
+                          background: "var(--ui-accent-grad)",
+                          borderColor: "var(--ui-accent-border)",
+                          color: "#111113",
+                          boxShadow: "0 0 10px rgba(245, 158, 11, 0.45)",
+                        }
+                      : {
+                          background: "transparent",
+                          borderColor: "var(--ui-border)",
+                          color: "var(--ui-text-tertiary)",
+                        }
+                  }
+                  title="J.A.R.V.I.S. Overdrive (1-Klik): Takeover + Full Access + Auto-Execute + Swarm 10 Agen + 18 Putaran Otonom (anti-brick & Ctrl+Alt+O tetap aktif)"
+                >
+                  JARVIS
+                </button>
+                <button
+                  type="button"
                   onClick={() =>
                     void orionIpc.emergencyStopAll().then((s) => setAppState(s)).catch(() => {})
                   }
@@ -1166,19 +1220,6 @@ export function PillApp() {
                 >
                   STOP
                 </button>
-                {appState?.full_access_mode && (
-                  <span
-                    className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold border"
-                    style={{
-                      background: "var(--ui-warn-soft)",
-                      borderColor: "var(--ui-warn-border)",
-                      color: "var(--ui-warn-text)",
-                    }}
-                    title="Mode Akses Penuh Desktop (Eksperimen Pribadi) sedang aktif"
-                  >
-                    FULL
-                  </span>
-                )}
               </div>
               {continuousVoiceActive && (
                 <span

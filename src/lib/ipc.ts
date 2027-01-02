@@ -359,6 +359,7 @@ export const orionIpc = {
   toggleAiCursor: () => invoke<AppStateSnapshot>("toggle_ai_cursor"),
   toggleOsAgent: () => invoke<AppStateSnapshot>("toggle_os_agent"),
   setAgentMode: (mode: AgentMode) => invoke<AppStateSnapshot>("set_agent_mode", { mode }),
+  setJarvisMode: (enabled: boolean) => invoke<AppStateSnapshot>("set_jarvis_mode", { enabled }),
   emergencyStopAll: () => invoke<AppStateSnapshot>("emergency_stop_all"),
   executeAgentAction: (action: Record<string, unknown>) =>
     invoke<AgentActionResultEvent>("execute_agent_action", { action }),

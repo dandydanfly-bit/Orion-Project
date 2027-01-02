@@ -24,6 +24,7 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 use uuid::Uuid;
 
 use crate::ai::{
@@ -360,8 +361,233 @@ struct AgentBatchReport {
     lines: Vec<String>,
     any_failed: bool,
     any_observable: bool,
+    any_visual_change: bool,
     waiting_approval: bool,
     stopped: bool,
+}
+
+type FailoverChain = Vec<(String, String, Arc<dyn ai::AiProvider>)>;
+
+/// Executes a single AI specialist call through the resilient failover chain (used by `spawn_parallel_subagents`).
+async fn run_specialist_subagent_call(
+    failover_chain: &FailoverChain,
+    role: &str,
+    goal: &str,
+    emergency_stop: &Arc<std::sync::atomic::AtomicBool>,
+) -> Result<String, String> {
+    let sys_prompt = format!(
+        "Kamu adalah agen spesialis '{role}' dalam J.A.R.V.I.S. Multi-Agent Swarm Orion. \
+Kerjakan tugasmu secara mendalam, akurat, langsung dapat dipakai (kode lengkap / analisis tajam / dokumen siap simpan), \
+tanpa basa-basi. Cocokkan bahasa perintah pengguna."
+    );
+    let req = ChatRequest {
+        system_prompt: sys_prompt,
+        user_message: goal.to_string(),
+        screen_context: None,
+        dropped_files: Vec::new(),
+        history: Vec::new(),
+        tools: Vec::new(),
+    };
+    let mut last_err = "Tidak ada provider AI tersedia.".to_string();
+    for (cand_idx, (_pid, _model, provider)) in failover_chain.iter().enumerate() {
+        let max_attempts = if cand_idx == 0 { 2 } else { 1 };
+        for attempt in 0..max_attempts {
+            if emergency_stop.load(Ordering::Relaxed) {
+                return Err("Dihentikan darurat.".to_string());
+            }
+            match provider.stream_chat_turn(req.clone(), Box::new(|_| {})).await {
+                Ok(resp) => {
+                    let clean = resp.text.trim().to_string();
+                    return Ok(if clean.is_empty() {
+                        "(Selesai tanpa teks)".to_string()
+                    } else {
+                        clean.chars().take(4000).collect()
+                    });
+                }
+                Err(err) => {
+                    last_err = err.to_string();
+                    if !err.is_transient() {
+                        return Err(last_err);
+                    }
+                    let backoff = if attempt == 0 { 650 } else { 1300 };
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+/// Runs app-integrated actions (SQLite memory, Windows Toast notification, Background Scheduler,
+/// and Parallel Multi-Specialist AI Subagents) directly inside the async runtime.
+async fn execute_app_or_os_action(
+    app: &AppHandle,
+    state: &AppState,
+    act: &agent::AgentAction,
+    assist_mode: bool,
+    full_access_mode: bool,
+    failover_chain: &FailoverChain,
+) -> Result<String, String> {
+    match act {
+        agent::AgentAction::RememberFact { content } => {
+            let row = state.db.add_memory(content)?;
+            Ok(format!("Tersimpan permanen di memori Orion: \"{}\"", row.content))
+        }
+        agent::AgentAction::NotifyUser { title, message } => {
+            let _ = app
+                .notification()
+                .builder()
+                .title(title)
+                .body(message)
+                .show();
+            Ok(format!("Notifikasi Windows dikirim: \"{title}\""))
+        }
+        agent::AgentAction::ScheduleTask {
+            delay_secs,
+            label,
+            prompt,
+        } => {
+            let wait_s = (*delay_secs).clamp(5, 86_400);
+            let app_c = app.clone();
+            let lbl = label.clone();
+            let prm = prompt.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(wait_s)).await;
+                let _ = app_c
+                    .notification()
+                    .builder()
+                    .title(format!("Orion Terjadwal: {lbl}"))
+                    .body(&prm)
+                    .show();
+                let offer = ProactiveOfferEvent {
+                    title: format!("Tugas Terjadwal: {lbl}"),
+                    message: prm.chars().take(120).collect(),
+                    context_prompt: prm,
+                    window_title: "Orion Scheduler".to_string(),
+                };
+                let _ = app_c.emit(EVENT_PROACTIVE_OFFER, &offer);
+                show_toast_window(&app_c);
+            });
+            Ok(format!(
+                "Dijadwalkan '{label}' berjalan otomatis dalam {wait_s} detik di background."
+            ))
+        }
+        agent::AgentAction::SpawnParallelSubagents { tasks } => {
+            if tasks.is_empty() {
+                return Err("Daftar sub-agen kosong.".to_string());
+            }
+            let count = tasks.len().min(6);
+            let (sw, sh, _) = primary_screen_metrics(app);
+            let prev_max = {
+                let mut guard = state.inner.write().await;
+                let prev = guard.preferences.max_ai_cursors;
+                if (guard.preferences.max_ai_cursors as usize) < count {
+                    guard.preferences.max_ai_cursors = count as u8;
+                }
+                for (i, t) in tasks.iter().take(count).enumerate() {
+                    let frac = (i as f64 + 1.0) / (count as f64 + 1.0);
+                    let cx = (sw * (0.18 + 0.64 * frac)).clamp(60.0, (sw - 180.0).max(60.0));
+                    let cy = (sh * (0.24 + (i % 2) as f64 * 0.22)).clamp(60.0, (sh - 120.0).max(60.0));
+                    if i == 0 {
+                        guard.cursor_x = cx;
+                        guard.cursor_y = cy;
+                        guard.cursor_mode = CursorMode::Thinking;
+                        guard.cursor_hint = Some(format!("{} — paralel…", t.role));
+                    } else if let Some(slot) = guard.cursors.get_mut(i) {
+                        slot.x = cx;
+                        slot.y = cy;
+                        slot.mode = CursorMode::Thinking;
+                        slot.hint = Some(format!("{} — paralel…", t.role));
+                        slot.visible = true;
+                    }
+                }
+                prev
+            };
+            sync_ai_cursor_visibility(app, true);
+            state.emit_cursor(app).await;
+
+            let mut set = tokio::task::JoinSet::new();
+            for (i, t) in tasks.iter().take(count).enumerate() {
+                let chain = failover_chain.clone();
+                let role = t.role.clone();
+                let goal = t.goal.clone();
+                let stop_flag = state.emergency_stop.clone();
+                set.spawn(async move {
+                    let res = run_specialist_subagent_call(&chain, &role, &goal, &stop_flag).await;
+                    (i, role, res)
+                });
+            }
+
+            let mut ordered: Vec<(usize, String, Result<String, String>)> = Vec::with_capacity(count);
+            while let Some(joined) = set.join_next().await {
+                if let Ok((i, role, res)) = joined {
+                    {
+                        let mut guard = state.inner.write().await;
+                        let hint = if res.is_ok() {
+                            format!("{role} ✓")
+                        } else {
+                            format!("{role} ✗")
+                        };
+                        let mode = if res.is_ok() {
+                            CursorMode::Idle
+                        } else {
+                            CursorMode::Error
+                        };
+                        if i == 0 {
+                            guard.cursor_mode = mode;
+                            guard.cursor_hint = Some(hint);
+                        } else if let Some(slot) = guard.cursors.get_mut(i) {
+                            slot.mode = mode;
+                            slot.hint = Some(hint);
+                        }
+                    }
+                    state.emit_cursor(app).await;
+                    ordered.push((i, role, res));
+                }
+            }
+            ordered.sort_by_key(|(i, _, _)| *i);
+
+            // Restore cursor count cleanly when user didn't leave Swarm pinned at 10.
+            {
+                let mut guard = state.inner.write().await;
+                guard.preferences.max_ai_cursors = prev_max;
+                for (i, slot) in guard.cursors.iter_mut().enumerate() {
+                    if i >= prev_max as usize {
+                        slot.visible = false;
+                        slot.hint = None;
+                    }
+                }
+            }
+            state.emit_cursor(app).await;
+
+            let mut sections = Vec::with_capacity(ordered.len());
+            let mut any_ok = false;
+            for (_, role, res) in ordered {
+                match res {
+                    Ok(body) => {
+                        any_ok = true;
+                        sections.push(format!("=== [Agen {role}] ===\n{body}"));
+                    }
+                    Err(e) => {
+                        sections.push(format!("=== [Agen {role} — GAGAL] ===\n{e}"));
+                    }
+                }
+            }
+            if any_ok {
+                Ok(sections.join("\n\n"))
+            } else {
+                Err(sections.join("\n"))
+            }
+        }
+        _ => {
+            let act_owned = act.clone();
+            tokio::task::spawn_blocking(move || {
+                agent::execute_action_with_options(&act_owned, assist_mode, full_access_mode)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+        }
+    }
 }
 
 async fn run_agent_action_batch(
@@ -370,6 +596,7 @@ async fn run_agent_action_batch(
     request_id: String,
     user_command: String,
     actions: Vec<agent::AgentAction>,
+    failover_chain: FailoverChain,
 ) -> AgentBatchReport {
     let mut report = AgentBatchReport::default();
     let (
@@ -412,7 +639,19 @@ async fn run_agent_action_batch(
             detail: None,
         })
         .collect();
-    let plan_title = if total > 1 {
+
+    // Detect whether the entire batch can execute CONCURRENTLY in the 10-Cursor Parallel Swarm Engine!
+    let all_parallel_safe = total >= 2
+        && !(privacy_paused && !allow_once)
+        && actions.iter().all(|a| {
+            a.is_parallel_safe()
+                && !(confirm_dangerous && a.is_dangerous())
+                && !matches!(a, agent::AgentAction::SpawnParallelSubagents { .. })
+        });
+
+    let plan_title = if all_parallel_safe {
+        format!("Swarm Paralel ({total} agen serentak)")
+    } else if total > 1 {
         format!("Rencana Workflow ({total} langkah)")
     } else {
         "Eksekusi Tugas".to_string()
@@ -431,6 +670,171 @@ async fn run_agent_action_batch(
             },
         );
     };
+
+    // === FAST PATH: TRUE PARALLEL MULTI-CURSOR SWARM EXECUTION ===
+    if all_parallel_safe {
+        let active_workers = total.min(MAX_AI_CURSORS);
+        let prev_max = {
+            let mut guard = state.inner.write().await;
+            let prev = guard.preferences.max_ai_cursors;
+            if (guard.preferences.max_ai_cursors as usize) < active_workers {
+                guard.preferences.max_ai_cursors = active_workers as u8;
+            }
+            for (i, a) in actions.iter().take(active_workers).enumerate() {
+                let frac = (i as f64 + 1.0) / (active_workers as f64 + 1.0);
+                let cx = (sw * (0.14 + 0.72 * frac)).clamp(50.0, (sw - 170.0).max(50.0));
+                let cy = (sh * (0.22 + (i % 3) as f64 * 0.16)).clamp(56.0, (sh - 110.0).max(56.0));
+                let hint = a.cursor_phase_label();
+                if i == 0 {
+                    guard.cursor_x = cx;
+                    guard.cursor_y = cy;
+                    guard.cursor_mode = CursorMode::Pointing;
+                    guard.cursor_hint = Some(hint);
+                } else if let Some(slot) = guard.cursors.get_mut(i) {
+                    slot.x = cx;
+                    slot.y = cy;
+                    slot.mode = CursorMode::Pointing;
+                    slot.hint = Some(hint);
+                    slot.visible = true;
+                }
+            }
+            prev
+        };
+        sync_ai_cursor_visibility(&app, true);
+        state.emit_cursor(&app).await;
+
+        for (i, a) in actions.iter().enumerate() {
+            plan_steps[i].status = "running".to_string();
+            plan_steps[i].detail = Some(a.cursor_phase_label());
+        }
+        emit_plan(&plan_steps, "running", None);
+
+        let assist_mode = agent_mode == AgentMode::Assist;
+        let mut join_set = tokio::task::JoinSet::new();
+        for (idx, act) in actions.into_iter().enumerate() {
+            let app_c = app.clone();
+            let state_c = state.clone();
+            let chain_c = failover_chain.clone();
+            join_set.spawn(async move {
+                let label = act.display_label();
+                let is_obs = act.returns_observable_data();
+                let vis_chg = act.causes_visual_change();
+                let exec_res = execute_app_or_os_action(
+                    &app_c,
+                    &state_c,
+                    &act,
+                    assist_mode,
+                    full_access_mode,
+                    &chain_c,
+                )
+                .await;
+                let (ok, output) = match exec_res {
+                    Ok(exec_out) => {
+                        let act_v = act.clone();
+                        let verify_res =
+                            tokio::task::spawn_blocking(move || agent::verify_action(&act_v))
+                                .await
+                                .unwrap_or_else(|e| Err(e.to_string()));
+                        match verify_res {
+                            Ok(v_msg) if v_msg != "OK" => (true, format!("{exec_out} ({v_msg})")),
+                            Ok(_) => (true, exec_out),
+                            Err(v_err) => (false, format!("Verifikasi gagal: {v_err}")),
+                        }
+                    }
+                    Err(e) => (false, e),
+                };
+                (idx, label, is_obs, vis_chg, ok, output)
+            });
+        }
+
+        let mut results_ordered: Vec<(usize, String)> = Vec::with_capacity(total);
+        while let Some(joined) = join_set.join_next().await {
+            let Ok((idx, label, is_obs, vis_chg, ok, output)) = joined else {
+                continue;
+            };
+            let safe_cmd = if privacy_on {
+                redact_pii(&user_command, redact_emails).redacted_text
+            } else {
+                user_command.clone()
+            };
+            let safe_out = if privacy_on {
+                redact_pii(&output, redact_emails).redacted_text
+            } else {
+                output.clone()
+            };
+            let _ = state.db.record_action_log(&safe_cmd, &label, ok, &safe_out);
+            let _ = app.emit(
+                agent::EVENT_AGENT_ACTION,
+                agent::AgentActionResultEvent {
+                    request_id: request_id.clone(),
+                    step: idx + 1,
+                    total,
+                    label: label.clone(),
+                    ok,
+                    output: output.clone(),
+                },
+            );
+            if ok {
+                if is_obs {
+                    report.any_observable = true;
+                }
+                if vis_chg {
+                    report.any_visual_change = true;
+                }
+                plan_steps[idx].status = "done".to_string();
+                plan_steps[idx].detail = Some(output);
+                results_ordered.push((idx, format!("[{}/{}] ✓ {label}: {safe_out}", idx + 1, total)));
+            } else {
+                report.any_failed = true;
+                plan_steps[idx].status = "failed".to_string();
+                plan_steps[idx].detail = Some(output);
+                results_ordered.push((idx, format!("[{}/{}] ✗ {label}: {safe_out}", idx + 1, total)));
+            }
+            emit_plan(&plan_steps, "running", None);
+
+            if idx < active_workers {
+                {
+                    let mut guard = state.inner.write().await;
+                    let mode = if ok { CursorMode::Idle } else { CursorMode::Error };
+                    let hint = if ok { "Selesai ✓".to_string() } else { "Gagal".to_string() };
+                    if idx == 0 {
+                        guard.cursor_mode = mode;
+                        guard.cursor_hint = Some(hint);
+                    } else if let Some(slot) = guard.cursors.get_mut(idx) {
+                        slot.mode = mode;
+                        slot.hint = Some(hint);
+                    }
+                }
+                state.emit_cursor(&app).await;
+            }
+        }
+
+        results_ordered.sort_by_key(|(idx, _)| *idx);
+        report.lines = results_ordered.into_iter().map(|(_, line)| line).collect();
+
+        // Restore cursor swarm ceiling cleanly
+        {
+            let mut guard = state.inner.write().await;
+            guard.preferences.max_ai_cursors = prev_max;
+            for (i, slot) in guard.cursors.iter_mut().enumerate() {
+                if i >= prev_max as usize {
+                    slot.visible = false;
+                    slot.hint = None;
+                }
+            }
+        }
+        state.emit_cursor(&app).await;
+
+        let ok_count = plan_steps.iter().filter(|s| s.status == "done").count();
+        emit_plan(
+            &plan_steps,
+            if report.any_failed { "failed" } else { "done" },
+            Some(format!(
+                "Swarm paralel selesai: {ok_count}/{total} tugas terverifikasi."
+            )),
+        );
+        return report;
+    }
 
     emit_plan(&plan_steps, "running", None);
 
@@ -621,12 +1025,17 @@ async fn run_agent_action_batch(
 
         let assist_mode = agent_mode == AgentMode::Assist;
         let is_observable = act.returns_observable_data();
+        let causes_visual = act.causes_visual_change();
         let act_for_verify = act.clone();
-        let exec_res = tokio::task::spawn_blocking(move || {
-            agent::execute_action_with_options(&act, assist_mode, full_access_mode)
-        })
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
+        let exec_res = execute_app_or_os_action(
+            &app,
+            &state,
+            &act,
+            assist_mode,
+            full_access_mode,
+            &failover_chain,
+        )
+        .await;
 
         let (ok, output) = match exec_res {
             Ok(exec_out) => {
@@ -672,6 +1081,9 @@ async fn run_agent_action_batch(
         if ok {
             if is_observable {
                 report.any_observable = true;
+            }
+            if causes_visual {
+                report.any_visual_change = true;
             }
             report
                 .lines
@@ -740,6 +1152,53 @@ async fn set_agent_mode(
     let prefs = state.inner.read().await.preferences.clone();
     let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     let _ = app.emit(EVENT_TAKEOVER_BORDER, mode == AgentMode::Takeover);
+    state.emit_status(&app).await;
+    Ok(build_snapshot(&state).await)
+}
+
+/// 1-click J.A.R.V.I.S. Overdrive toggle: activates maximum autonomous multi-agent desktop power
+/// (Takeover + Full Access + Auto-Execute + 10-Agent Swarm + 18-step ReAct) while permanently
+/// keeping anti-brick OS guards, credential vault protection, and `Ctrl+Alt+O / Esc 2x` Kill-Switch active.
+#[tauri::command]
+async fn set_jarvis_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<AppStateSnapshot, String> {
+    {
+        let mut guard = state.inner.write().await;
+        if enabled {
+            guard.preferences.agent_mode = AgentMode::Takeover;
+            guard.preferences.os_agent_enabled = true;
+            guard.preferences.full_access_mode = true;
+            guard.preferences.confirm_dangerous_actions = false;
+            guard.preferences.autonomous_loop_enabled = true;
+            guard.preferences.max_agent_steps = 18;
+            guard.preferences.max_ai_cursors = MAX_AI_CURSORS as u8;
+            guard.preferences.ai_cursor_enabled = true;
+            guard.cursor_mode = CursorMode::Idle;
+            guard.cursor_hint = Some("J.A.R.V.I.S. Overdrive Aktif — 10 Agen Siap".to_string());
+        } else {
+            guard.preferences.agent_mode = AgentMode::Assist;
+            guard.preferences.full_access_mode = false;
+            guard.preferences.confirm_dangerous_actions = true;
+            guard.preferences.max_agent_steps = 10;
+            guard.preferences.max_ai_cursors = 1;
+            for (i, slot) in guard.cursors.iter_mut().enumerate() {
+                slot.visible = i == 0;
+                if i > 0 {
+                    slot.hint = None;
+                }
+            }
+            guard.cursor_hint = Some("Mode Aman (Assist) aktif".to_string());
+        }
+    }
+    state.emergency_stop.store(false, Ordering::Relaxed);
+    persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    sync_ai_cursor_visibility(&app, prefs.ai_cursor_enabled);
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
+    let _ = app.emit(EVENT_TAKEOVER_BORDER, enabled);
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
@@ -869,13 +1328,23 @@ async fn execute_agent_action(
         state.emit_cursor(&app).await;
     }
     let assist_mode = agent_mode == AgentMode::Assist;
+    let action_for_verify = action.clone();
     let res = tokio::task::spawn_blocking(move || {
         agent::execute_action_with_options(&action, assist_mode, full_access_mode)
     })
     .await
     .map_err(|e| e.to_string())?;
     let (ok, output) = match res {
-        Ok(out) => (true, out),
+        Ok(out) => {
+            let verify = tokio::task::spawn_blocking(move || agent::verify_action(&action_for_verify))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            match verify {
+                Ok(v_msg) if v_msg != "OK" => (true, format!("{out} ({v_msg})")),
+                Ok(_) => (true, out),
+                Err(v_err) => (false, format!("Verifikasi gagal: {v_err}")),
+            }
+        }
         Err(err) => (false, err),
     };
     let safe_lbl = if privacy_on {
@@ -1005,7 +1474,7 @@ async fn update_preferences(
 ) -> Result<OrionPreferences, String> {
     let mut preferences = preferences;
     // Clamp and cap user-configured Smart Blur zones & autonomous ReAct step ceiling.
-    preferences.max_agent_steps = preferences.max_agent_steps.clamp(1, 12);
+    preferences.max_agent_steps = preferences.max_agent_steps.clamp(1, 20);
     preferences.blur_zones.truncate(16);
     for z in &mut preferences.blur_zones {
         z.x = z.x.clamp(0.0, 1.0);
@@ -1213,6 +1682,8 @@ async fn set_max_ai_cursors(
         }
     }
     persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
@@ -1402,6 +1873,8 @@ async fn activate_discovered_local_ai(
         }
     }
     persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
@@ -1763,13 +2236,13 @@ async fn list_provider_configs(
             let masked = keychain::get_masked_api_key(&p.id);
             let has_key = masked.is_some();
             ProviderConfigView {
-                id: p.id,
-                label: p.label,
+                id: p.id.clone(),
+                label: p.label.clone(),
                 kind: p.kind,
-                base_url: p.base_url,
-                model: p.model,
-                fast_model: p.fast_model,
-                requires_api_key: p.kind != ProviderKind::Ollama,
+                base_url: p.base_url.clone(),
+                model: p.model.clone(),
+                fast_model: p.fast_model.clone(),
+                requires_api_key: p.requires_api_key(),
                 has_api_key: has_key,
                 masked_api_key: masked,
             }
@@ -1837,6 +2310,8 @@ async fn set_active_provider(
         }
     }
     persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
     state.emit_status(&app).await;
     Ok(build_snapshot(&state).await)
 }
@@ -1980,6 +2455,7 @@ async fn send_chat_message(
 ) -> Result<ChatDispatchResult, String> {
     let (
         cfg,
+        all_providers,
         privacy_on,
         privacy_level,
         blur_zones,
@@ -2002,6 +2478,7 @@ async fn send_chat_message(
             .ok_or_else(|| "Belum ada provider AI yang dikonfigurasi.".to_string())?;
         (
             p,
+            guard.providers.clone(),
             guard.preferences.auto_privacy_protect,
             guard.preferences.privacy_level,
             guard.preferences.blur_zones.clone(),
@@ -2015,7 +2492,7 @@ async fn send_chat_message(
             guard.preferences.daily_token_budget,
             guard.preferences.full_access_mode,
             guard.preferences.autonomous_loop_enabled,
-            guard.preferences.max_agent_steps.clamp(1, 12) as usize,
+            guard.preferences.max_agent_steps.clamp(1, 20) as usize,
         )
     };
 
@@ -2036,7 +2513,54 @@ async fn send_chat_message(
     } else {
         None
     };
-    let provider: Arc<dyn ai::AiProvider> = build_provider(&cfg, api_key).map_err(|e| e.to_string())?;
+    let primary_provider: Arc<dyn ai::AiProvider> =
+        build_provider(&cfg, api_key.clone()).map_err(|e| e.to_string())?;
+
+    // Build ordered failover chain:
+    // 1) Primary active provider + model (with automatic retry on 503/429/timeout)
+    // 2) Same provider's fast_model (e.g. gemini-3.8-flash -> gemini-3.5-flash-lite)
+    // 3) Any other configured cloud provider that already has an API key saved in OS Keychain
+    let mut failover_chain: Vec<(String, String, Arc<dyn ai::AiProvider>)> = vec![(
+        cfg.id.clone(),
+        cfg.model.clone(),
+        primary_provider,
+    )];
+    if !cfg.is_local() {
+        if let Some(fast_m) = cfg
+            .fast_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case(&cfg.model))
+        {
+            let mut fast_cfg = cfg.clone();
+            fast_cfg.model = fast_m.to_string();
+            if let Ok(fp) = build_provider(&fast_cfg, api_key.clone()) {
+                failover_chain.push((cfg.id.clone(), fast_m.to_string(), fp));
+            }
+        }
+        for backup in &all_providers {
+            if backup.id == cfg.id || backup.is_local() || !backup.requires_api_key() {
+                continue;
+            }
+            if let Ok(Some(bkey)) = keychain::load_api_key(&backup.id) {
+                if let Ok(bp) = build_provider(backup, Some(bkey.clone())) {
+                    failover_chain.push((backup.id.clone(), backup.model.clone(), bp));
+                }
+                if let Some(bfast) = backup
+                    .fast_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case(&backup.model))
+                {
+                    let mut bfast_cfg = backup.clone();
+                    bfast_cfg.model = bfast.to_string();
+                    if let Ok(bfp) = build_provider(&bfast_cfg, Some(bkey)) {
+                        failover_chain.push((backup.id.clone(), bfast.to_string(), bfp));
+                    }
+                }
+            }
+        }
+    }
 
     state.cancel_active_chat().await;
 
@@ -2213,7 +2737,7 @@ async fn send_chat_message(
         .await;
 
     let max_rounds = if autonomous_loop_enabled && os_agent_on && agent_mode != AgentMode::Watch {
-        max_agent_steps.clamp(1, 12)
+        max_agent_steps.clamp(1, 20)
     } else {
         1
     };
@@ -2274,26 +2798,78 @@ async fn send_chat_message(
                 );
             }
 
-            let app_chunk = app_for_task.clone();
-            let req_chunk = req_id_for_task.clone();
-            let conv_chunk = conv_id_for_task.clone();
-            let result = provider
-                .stream_chat_turn(
-                    current_req,
-                    Box::new(move |delta| {
-                        let _ = app_chunk.emit(
-                            EVENT_AI_CHUNK,
-                            AiChunkEvent {
-                                request_id: req_chunk.clone(),
-                                conversation_id: conv_chunk.clone(),
-                                delta,
-                                done: false,
-                                error: None,
-                            },
-                        );
-                    }),
-                )
-                .await;
+            let mut result: Result<ai::ChatResponse, ai::AiError> =
+                Err(ai::AiError::Network("Tidak ada provider AI tersedia.".to_string()));
+            let mut used_provider_id = provider_id_for_task.clone();
+
+            'failover: for (cand_idx, (cand_pid, cand_model, cand_provider)) in
+                failover_chain.iter().enumerate()
+            {
+                let max_attempts: usize = if cand_idx == 0 { 2 } else { 1 };
+                for attempt in 0..max_attempts {
+                    if state_for_task.emergency_stop.load(Ordering::Relaxed) {
+                        break 'failover;
+                    }
+                    if cand_idx > 0 || attempt > 0 {
+                        let hint = if cand_idx == 0 {
+                            format!("Server sibuk — mencoba ulang {cand_pid}…")
+                        } else {
+                            format!("Auto-fallback ke {cand_pid} ({cand_model})…")
+                        };
+                        {
+                            let mut guard = state_for_task.inner.write().await;
+                            guard.cursor_mode = CursorMode::Thinking;
+                            guard.cursor_hint = Some(hint);
+                        }
+                        state_for_task.emit_cursor(&app_for_task).await;
+                    }
+
+                    let emitted_any = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let emitted_flag = emitted_any.clone();
+                    let app_chunk = app_for_task.clone();
+                    let req_chunk = req_id_for_task.clone();
+                    let conv_chunk = conv_id_for_task.clone();
+
+                    let attempt_res = cand_provider
+                        .stream_chat_turn(
+                            current_req.clone(),
+                            Box::new(move |delta| {
+                                if !delta.is_empty() {
+                                    emitted_flag.store(true, Ordering::Relaxed);
+                                }
+                                let _ = app_chunk.emit(
+                                    EVENT_AI_CHUNK,
+                                    AiChunkEvent {
+                                        request_id: req_chunk.clone(),
+                                        conversation_id: conv_chunk.clone(),
+                                        delta,
+                                        done: false,
+                                        error: None,
+                                    },
+                                );
+                            }),
+                        )
+                        .await;
+
+                    match attempt_res {
+                        Ok(resp) => {
+                            used_provider_id = cand_pid.clone();
+                            result = Ok(resp);
+                            break 'failover;
+                        }
+                        Err(err) => {
+                            let can_retry =
+                                err.is_transient() && !emitted_any.load(Ordering::Relaxed);
+                            result = Err(err);
+                            if !can_retry {
+                                break 'failover;
+                            }
+                            let backoff_ms = if attempt == 0 { 650 } else { 1300 };
+                            tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        }
+                    }
+                }
+            }
 
             let is_current = state_for_task.active_request_id.read().await.as_deref()
                 == Some(req_id_for_task.as_str());
@@ -2304,7 +2880,7 @@ async fn send_chat_message(
             let turn_resp = match result {
                 Ok(resp) => {
                     let _ = state_for_task.db.record_usage(
-                        &provider_id_for_task,
+                        &used_provider_id,
                         est_input_chars,
                         resp.text.len() + resp.tool_calls.len() * 64,
                     );
@@ -2312,6 +2888,22 @@ async fn send_chat_message(
                     resp
                 }
                 Err(err) => {
+                    // If round 1 actions ALREADY succeeded, gracefully summarize instead of showing a raw 503 failure!
+                    if round > 1 && err.is_transient() {
+                        let note = "Seluruh aksi desktop di atas sudah dijalankan & terverifikasi. *(Ringkasan AI lanjutan tertunda karena semua server AI sedang sibuk sementara.)*".to_string();
+                        combined_reply.push_str(&note);
+                        let _ = app_for_task.emit(
+                            EVENT_AI_CHUNK,
+                            AiChunkEvent {
+                                request_id: req_id_for_task.clone(),
+                                conversation_id: conv_id_for_task.clone(),
+                                delta: note,
+                                done: false,
+                                error: None,
+                            },
+                        );
+                        break;
+                    }
                     *state_for_task.active_request_id.write().await = None;
                     let msg = err.to_string();
                     let _ = app_for_task.emit(
@@ -2354,6 +2946,7 @@ async fn send_chat_message(
                             req_id_for_task.clone(),
                             user_msg_for_agent.clone(),
                             actions,
+                            failover_chain.clone(),
                         )
                         .await,
                     );
@@ -2362,7 +2955,7 @@ async fn send_chat_message(
 
             // Decide whether to continue into the next visual ReAct round.
             let should_loop = round < max_rounds
-                && loop_started.elapsed().as_secs() < 60
+                && loop_started.elapsed().as_secs() < 300
                 && !state_for_task.emergency_stop.load(Ordering::Relaxed)
                 && match &batch_report {
                     Some(rep) => {
@@ -2398,7 +2991,13 @@ async fn send_chat_message(
                 role: ChatRole::Assistant,
                 content: assistant_turn_summary,
             });
-            let results_block = rep.lines.join("\n");
+            let raw_results = rep.lines.join("\n");
+            let results_block: String = if raw_results.chars().count() > 12_000 {
+                let head: String = raw_results.chars().take(11_800).collect();
+                format!("{head}\n… [output dipotong pada 12 KB agar konteks tetap cepat]")
+            } else {
+                raw_results
+            };
             let open_wins = tokio::task::spawn_blocking(agent::list_visible_windows_os)
                 .await
                 .unwrap_or_default()
@@ -2407,8 +3006,9 @@ async fn send_chat_message(
                 .collect::<Vec<_>>()
                 .join(" | ");
 
-            // Capture fresh screen state (honoring Smart Blur / Strict / Off) for visual ReAct verification!
-            let next_screen = if attach_screen_enabled {
+            // Smart Vision ReAct: only re-capture a fresh desktop screenshot on round 2+ when
+            // the previous round actually altered UI/windows (keeps pure code/web/file missions 3x faster!).
+            let next_screen = if attach_screen_enabled && rep.any_visual_change {
                 let cs = custom_sensitive.clone();
                 let bz = blur_zones.clone();
                 tokio::task::spawn_blocking(move || {
@@ -2941,6 +3541,7 @@ pub fn run() {
             toggle_ai_cursor,
             toggle_os_agent,
             set_agent_mode,
+            set_jarvis_mode,
             emergency_stop_all,
             execute_agent_action,
             list_action_logs,

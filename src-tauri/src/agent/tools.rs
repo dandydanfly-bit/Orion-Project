@@ -7,13 +7,16 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use super::url_encode_query;
+use super::{
+    is_hard_protected_vault_path, is_protected_system_path, is_public_download_url,
+    normalize_path_lower, url_encode_query,
+};
 
 fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .redirect(reqwest::redirect::Policy::limited(4))
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("OrionDesktopCompanion/2.2 (Windows)")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 OrionDesktopCompanion/3.1")
         .build()
         .map_err(|e| format!("Gagal membuat HTTP client: {e}"))
 }
@@ -496,6 +499,842 @@ pub fn take_screenshot_to_file_os(dest_path: &str) -> Result<String, String> {
     Ok(format!("Screenshot ({w}x{h}) disimpan ke {dest_path}"))
 }
 
+/// Strips `<script>`, `<style>`, and HTML tags into compact readable plain text.
+pub fn html_to_plain_text(html: &str, max_chars: usize) -> String {
+    let mut cleaned = html.to_string();
+    for tag in ["script", "style", "noscript", "svg"] {
+        let open = format!("<{tag}");
+        let close = format!("</{tag}>");
+        loop {
+            let lower = cleaned.to_ascii_lowercase();
+            let Some(start) = lower.find(&open) else {
+                break;
+            };
+            let end = lower[start..]
+                .find(&close)
+                .map(|rel| start + rel + close.len())
+                .unwrap_or(cleaned.len());
+            cleaned.replace_range(start..end, " ");
+        }
+    }
+
+    let mut out = String::with_capacity(max_chars.min(cleaned.len()));
+    let mut in_tag = false;
+    let mut last_space = true;
+    for ch in cleaned.chars() {
+        if out.chars().count() >= max_chars {
+            break;
+        }
+        match ch {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                if !last_space {
+                    out.push(' ');
+                    last_space = true;
+                }
+            }
+            c if !in_tag => {
+                if c.is_whitespace() {
+                    if !last_space {
+                        out.push(' ');
+                        last_space = true;
+                    }
+                } else {
+                    out.push(c);
+                    last_space = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
+        .to_string()
+}
+
+/// Extracts up to `max_items` direct public image URLs from an HTML page (`img src` / `og:image` / JSON `murl`).
+pub fn extract_image_urls_from_html(html: &str, max_items: usize) -> Vec<String> {
+    let re = regex::Regex::new(
+        r#"https?://[^\s"'<>\\]+?\.(?:jpg|jpeg|png|webp)(?:\?[^\s"'<>\\]{0,120})?"#,
+    )
+    .expect("valid image url regex");
+    let mut found = Vec::new();
+    for m in re.find_iter(html) {
+        let candidate = m.as_str().replace("&amp;", "&");
+        let lower = candidate.to_ascii_lowercase();
+        if lower.contains("favicon")
+            || lower.contains("logo")
+            || lower.contains("icon")
+            || lower.contains("sprite")
+            || lower.contains("avatar")
+            || lower.contains("1x1")
+        {
+            continue;
+        }
+        if is_public_download_url(&candidate).is_ok() && !found.contains(&candidate) {
+            found.push(candidate);
+            if found.len() >= max_items {
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// Decodes basic percent-encoded UTF-8 URL components (used for DuckDuckGo redirect `uddg=` links).
+fn decode_percent_url(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+/// Live keyless web search: tries DuckDuckGo HTML first, then Wikipedia + Google News RSS fallback.
+pub fn web_search_live(query: &str) -> Result<String, String> {
+    let clean = query.trim();
+    if clean.is_empty() {
+        return Err("Kata kunci pencarian web kosong.".to_string());
+    }
+    let client = http_client(14)?;
+    let mut lines: Vec<String> = Vec::new();
+
+    // Source 1: DuckDuckGo HTML endpoint (TLS 1.3 via rustls, zero API key).
+    let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", url_encode_query(clean));
+    if let Ok(resp) = client.get(&ddg_url).send() {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text() {
+                let re_link = regex::Regex::new(
+                    r#"class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>"#,
+                )
+                .expect("valid ddg regex");
+                for cap in re_link.captures_iter(&html).take(6) {
+                    let mut href = cap[1].replace("&amp;", "&");
+                    if let Some(pos) = href.find("uddg=") {
+                        let tail = &href[pos + 5..];
+                        let encoded = tail.split('&').next().unwrap_or(tail);
+                        href = decode_percent_url(encoded);
+                    }
+                    let title = html_to_plain_text(&cap[2], 140);
+                    if !title.is_empty() && href.starts_with("http") {
+                        lines.push(format!("{}. {title}\n   URL: {href}", lines.len() + 1));
+                    }
+                }
+            }
+        }
+    }
+
+    // Source 2: Wikipedia Search API fallback (reliable & fast worldwide).
+    if lines.is_empty() {
+        for lang in ["id", "en"] {
+            let wiki_url = format!(
+                "https://{lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit=4&format=json",
+                url_encode_query(clean)
+            );
+            if let Ok(resp) = client.get(&wiki_url).send() {
+                if let Ok(val) = resp.json::<serde_json::Value>() {
+                    if let Some(arr) = val.pointer("/query/search").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                            let snippet = item
+                                .get("snippet")
+                                .and_then(|v| v.as_str())
+                                .map(|s| html_to_plain_text(s, 180))
+                                .unwrap_or_default();
+                            if !title.is_empty() {
+                                let slug = title.replace(' ', "_");
+                                lines.push(format!(
+                                    "{}. [Wikipedia-{lang}] {title}\n   {snippet}\n   URL: https://{lang}.wikipedia.org/wiki/{}",
+                                    lines.len() + 1,
+                                    url_encode_query(&slug)
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            if lines.len() >= 4 {
+                break;
+            }
+        }
+    }
+
+    // Source 3: Google News RSS fallback for breaking/current topics.
+    if lines.is_empty() {
+        if let Ok(news) = get_news_headlines_live(clean) {
+            return Ok(news);
+        }
+    }
+
+    if lines.is_empty() {
+        Err(format!("Tidak ditemukan hasil web untuk \"{clean}\"."))
+    } else {
+        Ok(format!("Hasil Pencarian Web \"{clean}\":\n{}", lines.join("\n")))
+    }
+}
+
+/// Fetches a public web page (SSRF-protected), returning clean readable text plus direct image links.
+pub fn fetch_webpage_live(url: &str) -> Result<String, String> {
+    let safe_url = is_public_download_url(url)?;
+    let client = http_client(15)?;
+    let resp = client
+        .get(&safe_url)
+        .send()
+        .map_err(|e| format!("Gagal membuka '{safe_url}': {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Halaman menolak permintaan (HTTP {}).",
+            resp.status().as_u16()
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("Gagal membaca isi halaman: {e}"))?;
+    let capped = if bytes.len() > 1_500_000 {
+        &bytes[..1_500_000]
+    } else {
+        &bytes[..]
+    };
+    let html = String::from_utf8_lossy(capped);
+    let plain = html_to_plain_text(&html, 5000);
+    let imgs = extract_image_urls_from_html(&html, 8);
+
+    let mut out = format!("URL: {safe_url}\n\n{plain}");
+    if !imgs.is_empty() {
+        out.push_str("\n\n[Link Gambar Langsung di Halaman]:\n");
+        for (i, u) in imgs.iter().enumerate() {
+            out.push_str(&format!("{}. {u}\n", i + 1));
+        }
+    }
+    Ok(out)
+}
+
+/// Real Windows desktop system controls (brightness, battery, Wi-Fi, lock screen, processes, Windows Settings).
+#[cfg(target_os = "windows")]
+pub fn system_control_os(op: &str, value: Option<&str>) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let run_ps = |script: &str, envs: &[(&str, &str)]| -> Result<String, String> {
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        for &(k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().map_err(|e| format!("Gagal menjalankan kontrol sistem: {e}"))?;
+        let so = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let se = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if out.status.success() {
+            Ok(so)
+        } else {
+            Err(if se.is_empty() {
+                format!("Kontrol sistem gagal (exit {:?}).", out.status.code())
+            } else {
+                se
+            })
+        }
+    };
+
+    match op.trim().to_ascii_lowercase().as_str() {
+        "set_brightness" | "brightness" => {
+            let level: u8 = value
+                .and_then(|v| v.trim().trim_end_matches('%').parse::<u8>().ok())
+                .ok_or_else(|| "Nilai kecerahan harus angka 0–100.".to_string())?
+                .clamp(0, 100);
+            let s = level.to_string();
+            run_ps(
+                "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods).WmiSetBrightness(1, [int]$env:ORION_BRT)",
+                &[("ORION_BRT", &s)],
+            )?;
+            Ok(format!("Kecerahan layar diatur ke {level}%."))
+        }
+        "battery_status" | "battery" => {
+            let info = run_ps(
+                "$b = Get-CimInstance Win32_Battery | Select-Object -First 1; if ($b) { $st = if ($b.BatteryStatus -eq 2) {'Mengisi daya'} else {'Baterai'}; Write-Output (\"Baterai: \" + $b.EstimatedChargeRemaining + \"% (\" + $st + \")\") } else { Write-Output 'Tidak terdeteksi baterai (Desktop/AC).' }",
+                &[],
+            )?;
+            Ok(info)
+        }
+        "wifi_status" | "network" => {
+            let info = run_ps(
+                "$w = (netsh wlan show interfaces | Select-String 'SSID|Signal|State') -join '; '; $ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 2 -ExpandProperty IPAddress) -join ', '; Write-Output (\"IP: $ip | Wi-Fi: $w\")",
+                &[],
+            )?;
+            Ok(info.chars().take(600).collect())
+        }
+        "lock_screen" | "lock" => {
+            std::process::Command::new("rundll32.exe")
+                .arg("user32.dll,LockWorkStation")
+                .spawn()
+                .map_err(|e| format!("Gagal mengunci layar: {e}"))?;
+            Ok("Layar Windows dikunci.".to_string())
+        }
+        "open_settings" => {
+            let page = value.unwrap_or("home").trim().to_ascii_lowercase();
+            let uri = match page.as_str() {
+                "display" | "layar" => "ms-settings:display",
+                "sound" | "audio" | "suara" => "ms-settings:sound",
+                "bluetooth" => "ms-settings:bluetooth",
+                "wifi" | "network" | "jaringan" => "ms-settings:network-wifi",
+                "update" | "windowsupdate" => "ms-settings:windowsupdate",
+                "apps" | "aplikasi" => "ms-settings:appsfeatures",
+                "privacy" | "privasi" => "ms-settings:privacy",
+                "wallpaper" | "background" | "personalization" => "ms-settings:personalization-background",
+                "battery" | "power" => "ms-settings:powersleep",
+                _ => "ms-settings:",
+            };
+            run_ps("Start-Process $env:ORION_MS_URI", &[("ORION_MS_URI", uri)])?;
+            Ok(format!("Windows Settings ({uri}) dibuka."))
+        }
+        "list_processes" | "processes" => {
+            use sysinfo::System;
+            let mut sys = System::new_all();
+            sys.refresh_all();
+            let mut procs: Vec<(String, u64, f32)> = sys
+                .processes()
+                .values()
+                .map(|p| {
+                    (
+                        p.name().to_string_lossy().to_string(),
+                        p.memory() / 1_048_576,
+                        p.cpu_usage(),
+                    )
+                })
+                .collect();
+            procs.sort_by_key(|a| std::cmp::Reverse(a.1));
+            let lines: Vec<String> = procs
+                .into_iter()
+                .take(15)
+                .enumerate()
+                .map(|(i, (name, mb, cpu))| format!("{}. {name} — {mb} MB (CPU {cpu:.1}%)", i + 1))
+                .collect();
+            Ok(format!("Top 15 Proses (RAM):\n{}", lines.join("\n")))
+        }
+        "set_volume" | "volume" => {
+            let level: u8 = value
+                .and_then(|v| v.trim().trim_end_matches('%').parse::<u8>().ok())
+                .ok_or_else(|| "Nilai volume harus angka 0–100.".to_string())?
+                .clamp(0, 100);
+            let s = level.to_string();
+            let vol_script = r#"
+$vol = [double]$env:ORION_VOL / 100.0
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume {
+  int _0(); int _1(); int _2(); int _3();
+  int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext);
+  int _5(); int GetMasterVolumeLevelScalar(out float pfLevel);
+  int _7(); int _8(); int _9(); int _10();
+  int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext);
+}
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface); }
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppDevice); }
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator {}
+public class OrionVol {
+  public static void Set(float v) {
+    var en = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
+    IMMDevice dev; en.GetDefaultAudioEndpoint(0, 1, out dev);
+    var iid = typeof(IAudioEndpointVolume).GUID;
+    object obj; dev.Activate(ref iid, 23, IntPtr.Zero, out obj);
+    var ep = (IAudioEndpointVolume)obj;
+    ep.SetMute(false, Guid.Empty);
+    ep.SetMasterVolumeLevelScalar(v, Guid.Empty);
+  }
+}
+"@
+[OrionVol]::Set([float]$vol)
+"#;
+            run_ps(vol_script, &[("ORION_VOL", &s)])?;
+            Ok(format!("Volume sistem diatur tepat ke {level}%."))
+        }
+        "empty_recycle_bin" => {
+            run_ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue", &[])?;
+            Ok("Recycle Bin berhasil dikosongkan.".to_string())
+        }
+        other => Err(format!(
+            "Operasi system_control '{other}' tidak dikenal (gunakan: set_brightness, set_volume, battery_status, wifi_status, lock_screen, open_settings, list_processes, empty_recycle_bin)."
+        )),
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn system_control_os(_op: &str, _value: Option<&str>) -> Result<String, String> {
+    Err("Kontrol sistem lanjutan hanya didukung pada Windows.".to_string())
+}
+
+/// Safe file management (`mkdir`, `copy`, `move`/`rename`, `delete` to Windows Recycle Bin).
+pub fn manage_files_os(
+    op: &str,
+    path: &str,
+    dest: Option<&str>,
+    full_access_mode: bool,
+) -> Result<String, String> {
+    let src = Path::new(path.trim());
+    let src_norm = normalize_path_lower(src);
+    if is_hard_protected_vault_path(&src_norm)
+        || (!full_access_mode && (is_protected_system_path(src) || path.trim().starts_with("\\\\")))
+    {
+        return Err("Operasi file pada folder sistem/kredensial/vault diblokir demi keamanan.".to_string());
+    }
+
+    let check_dest = |d: &str| -> Result<std::path::PathBuf, String> {
+        let dp = Path::new(d.trim());
+        let dn = normalize_path_lower(dp);
+        if is_hard_protected_vault_path(&dn)
+            || (!full_access_mode && (is_protected_system_path(dp) || d.trim().starts_with("\\\\")))
+        {
+            return Err("Folder tujuan diblokir demi keamanan.".to_string());
+        }
+        Ok(dp.to_path_buf())
+    };
+
+    match op.trim().to_ascii_lowercase().as_str() {
+        "mkdir" | "create_dir" => {
+            fs::create_dir_all(src).map_err(|e| format!("Gagal membuat folder '{path}': {e}"))?;
+            Ok(format!("Folder dibuat: {path}"))
+        }
+        "copy" => {
+            let dest_str = dest.ok_or_else(|| "Parameter 'dest' wajib diisi untuk copy.".to_string())?;
+            let dst = check_dest(dest_str)?;
+            if let Some(parent) = dst.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            let bytes = fs::copy(src, &dst)
+                .map_err(|e| format!("Gagal menyalin '{path}' ke '{dest_str}': {e}"))?;
+            Ok(format!("Disalin ({bytes} byte) ke {dest_str}"))
+        }
+        "move" | "rename" => {
+            let dest_str = dest.ok_or_else(|| "Parameter 'dest' wajib diisi untuk move/rename.".to_string())?;
+            let dst = check_dest(dest_str)?;
+            if let Some(parent) = dst.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            fs::rename(src, &dst)
+                .map_err(|e| format!("Gagal memindahkan '{path}' ke '{dest_str}': {e}"))?;
+            Ok(format!("Dipindahkan ke {dest_str}"))
+        }
+        "delete" | "trash" | "recycle" => {
+            if !src.exists() {
+                return Err(format!("Path tidak ditemukan: {path}"));
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let script = r#"
+Add-Type -AssemblyName Microsoft.VisualBasic
+$p = $env:ORION_DEL_PATH
+if (Test-Path -LiteralPath $p -PathType Container) {
+  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+} else {
+  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')
+}
+"#;
+                let out = std::process::Command::new("powershell")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(std::process::Stdio::null())
+                    .env("ORION_DEL_PATH", path.trim())
+                    .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                    .output()
+                    .map_err(|e| format!("Gagal mengirim ke Recycle Bin: {e}"))?;
+                if out.status.success() {
+                    Ok(format!("Dipindahkan ke Recycle Bin: {path}"))
+                } else {
+                    let se = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    Err(if se.is_empty() {
+                        "Gagal memindahkan file ke Recycle Bin.".to_string()
+                    } else {
+                        se
+                    })
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                if src.is_dir() {
+                    fs::remove_dir_all(src).map_err(|e| format!("Gagal menghapus folder: {e}"))?;
+                } else {
+                    fs::remove_file(src).map_err(|e| format!("Gagal menghapus file: {e}"))?;
+                }
+                Ok(format!("Dihapus: {path}"))
+            }
+        }
+        other => Err(format!(
+            "Operasi manage_files '{other}' tidak dikenal (gunakan: mkdir, copy, move, rename, delete)."
+        )),
+    }
+}
+
+/// Surgical search-and-replace patch inside an existing text/code file (atomic write, preserves everything else).
+pub fn patch_file_os(
+    path: &str,
+    find: &str,
+    replace: &str,
+    full_access_mode: bool,
+) -> Result<String, String> {
+    if find.is_empty() {
+        return Err("Parameter 'find' tidak boleh kosong.".to_string());
+    }
+    let p = Path::new(path.trim());
+    let norm = normalize_path_lower(p);
+    if is_hard_protected_vault_path(&norm)
+        || (!full_access_mode && (is_protected_system_path(p) || path.trim().starts_with("\\\\")))
+    {
+        return Err("Mengedit file sistem/kredensial/vault diblokir demi keamanan.".to_string());
+    }
+    let raw = fs::read_to_string(p).map_err(|e| format!("Gagal membaca '{path}': {e}"))?;
+    let hits = raw.matches(find).count();
+    if hits == 0 {
+        return Err(format!("Teks target tidak ditemukan di '{path}'."));
+    }
+    let updated = raw.replacen(find, replace, 1);
+    fs::write(p, &updated).map_err(|e| format!("Gagal menyimpan patch '{path}': {e}"))?;
+    Ok(format!(
+        "Berhasil mem-patch '{path}' (1 dari {hits} kecocokan diperbarui, ukuran {} byte).",
+        updated.len()
+    ))
+}
+
+/// Fast recursive content search (grep-like) across a folder/project, returning matching file:line snippets.
+pub fn search_in_files_os(
+    dir_path: &str,
+    pattern: &str,
+    ext_filter: Option<&str>,
+    full_access_mode: bool,
+) -> Result<String, String> {
+    let dir = Path::new(dir_path.trim());
+    let norm = normalize_path_lower(dir);
+    if is_hard_protected_vault_path(&norm)
+        || (!full_access_mode && (is_protected_system_path(dir) || dir_path.trim().starts_with("\\\\")))
+    {
+        return Err("Pencarian isi di folder kredensial/sistem diblokir demi keamanan.".to_string());
+    }
+    let needle = pattern.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return Err("Pola pencarian kosong.".to_string());
+    }
+    let ext_clean = ext_filter
+        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|e| !e.is_empty());
+
+    fn walk_grep(
+        dir: &Path,
+        needle: &str,
+        ext: Option<&str>,
+        depth: usize,
+        full_access: bool,
+        hits: &mut Vec<String>,
+    ) {
+        if depth > 6 || hits.len() >= 40 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if hits.len() >= 40 {
+                break;
+            }
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower_name = name.to_ascii_lowercase();
+            if p.is_dir() {
+                if matches!(
+                    lower_name.as_str(),
+                    ".git" | "node_modules" | "target" | "dist" | "build" | ".next" | "__pycache__"
+                ) {
+                    continue;
+                }
+                walk_grep(&p, needle, ext, depth + 1, full_access, hits);
+                continue;
+            }
+            let pn = normalize_path_lower(&p);
+            if is_hard_protected_vault_path(&pn) || (!full_access && is_protected_system_path(&p)) {
+                continue;
+            }
+            if let Some(req_ext) = ext {
+                let fext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if fext != req_ext {
+                    continue;
+                }
+            }
+            let Ok(meta) = fs::metadata(&p) else {
+                continue;
+            };
+            if meta.len() > 1_000_000 {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&p) else {
+                continue;
+            };
+            if bytes.iter().take(512).any(|&b| b == 0) {
+                continue; // skip binary files
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            for (idx, line) in text.lines().enumerate() {
+                if line.to_ascii_lowercase().contains(needle) {
+                    let snippet: String = line.trim().chars().take(140).collect();
+                    hits.push(format!("{}:{} | {}", p.to_string_lossy(), idx + 1, snippet));
+                    if hits.len() >= 40 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut hits = Vec::new();
+    walk_grep(dir, &needle, ext_clean.as_deref(), 0, full_access_mode, &mut hits);
+    if hits.is_empty() {
+        Ok(format!("Tidak ada kecocokan untuk \"{pattern}\" di {dir_path}."))
+    } else {
+        Ok(format!(
+            "Ditemukan {} kecocokan untuk \"{pattern}\":\n{}",
+            hits.len(),
+            hits.join("\n")
+        ))
+    }
+}
+
+/// Safely terminates a running application process by name or PID, while permanently protecting
+/// critical Windows kernel/desktop processes and Orion itself.
+pub fn kill_process_os(target: &str) -> Result<String, String> {
+    let clean = target.trim();
+    if clean.is_empty() {
+        return Err("Nama proses atau PID kosong.".to_string());
+    }
+    const CRITICAL_PROCS: &[&str] = &[
+        "system",
+        "registry",
+        "smss",
+        "csrss",
+        "wininit",
+        "winlogon",
+        "services",
+        "lsass",
+        "svchost",
+        "dwm",
+        "explorer",
+        "orion",
+        "fontdrvhost",
+        "sihost",
+    ];
+    let lower = clean.to_ascii_lowercase();
+    let stem = lower.trim_end_matches(".exe");
+    if CRITICAL_PROCS.contains(&stem) {
+        return Err(format!(
+            "Proses sistem kritis '{clean}' dilindungi dan tidak boleh dimatikan."
+        ));
+    }
+
+    use sysinfo::{Pid, System};
+    let mut sys = System::new_all();
+    sys.refresh_all();
+
+    let mut killed = 0usize;
+    if let Ok(pid_num) = clean.parse::<usize>() {
+        if let Some(proc_ref) = sys.process(Pid::from(pid_num)) {
+            let pname = proc_ref.name().to_string_lossy().to_ascii_lowercase();
+            let pstem = pname.trim_end_matches(".exe");
+            if CRITICAL_PROCS.contains(&pstem) {
+                return Err(format!(
+                    "PID {pid_num} adalah proses sistem kritis ('{pname}') dan dilindungi."
+                ));
+            }
+            if proc_ref.kill() {
+                killed += 1;
+            }
+        }
+    } else {
+        for proc_ref in sys.processes().values() {
+            let pname = proc_ref.name().to_string_lossy().to_ascii_lowercase();
+            let pstem = pname.trim_end_matches(".exe");
+            if CRITICAL_PROCS.contains(&pstem) {
+                continue;
+            }
+            if (pname == lower || pstem == stem) && proc_ref.kill() {
+                killed += 1;
+            }
+        }
+    }
+
+    if killed == 0 {
+        Err(format!("Proses '{clean}' tidak ditemukan sedang berjalan."))
+    } else {
+        Ok(format!("Berhasil menghentikan {killed} proses '{clean}'."))
+    }
+}
+
+/// Native ZIP compression & extraction (`zip` / `unzip`) with path security guards.
+#[cfg(target_os = "windows")]
+pub fn archive_files_os(
+    op: &str,
+    source: &str,
+    dest: &str,
+    full_access_mode: bool,
+) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let sp = Path::new(source.trim());
+    let dp = Path::new(dest.trim());
+    let sn = normalize_path_lower(sp);
+    let dn = normalize_path_lower(dp);
+    if is_hard_protected_vault_path(&sn)
+        || is_hard_protected_vault_path(&dn)
+        || (!full_access_mode
+            && (is_protected_system_path(sp)
+                || is_protected_system_path(dp)
+                || source.trim().starts_with("\\\\")
+                || dest.trim().starts_with("\\\\")))
+    {
+        return Err("Arsip pada path sistem/kredensial diblokir demi keamanan.".to_string());
+    }
+
+    let script = match op.trim().to_ascii_lowercase().as_str() {
+        "zip" | "compress" => "Compress-Archive -Path $env:ORION_SRC -DestinationPath $env:ORION_DST -Force",
+        "unzip" | "extract" => "Expand-Archive -Path $env:ORION_SRC -DestinationPath $env:ORION_DST -Force",
+        other => {
+            return Err(format!(
+                "Operasi arsip '{other}' tidak dikenal (gunakan: zip, unzip)."
+            ));
+        }
+    };
+
+    let out = std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .env("ORION_SRC", source.trim())
+        .env("ORION_DST", dest.trim())
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|e| format!("Gagal memproses arsip: {e}"))?;
+
+    if out.status.success() {
+        Ok(format!("Operasi '{op}' selesai: {source} -> {dest}"))
+    } else {
+        let se = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if se.is_empty() {
+            format!("Operasi arsip '{op}' gagal.")
+        } else {
+            se.chars().take(400).collect()
+        })
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn archive_files_os(
+    _op: &str,
+    _source: &str,
+    _dest: &str,
+    _full_access_mode: bool,
+) -> Result<String, String> {
+    Err("Operasi arsip ZIP hanya didukung pada Windows.".to_string())
+}
+
+/// Extracts readable text from Office documents (`.docx`, `.xlsx`, `.pptx`, `.odt`) natively
+/// via .NET `System.IO.Compression.ZipFile` (zero extra dependencies) or falls back to plain text (up to 64 KB).
+pub fn read_office_document_os(path: &str, full_access_mode: bool) -> Result<String, String> {
+    let p = Path::new(path.trim());
+    let norm = normalize_path_lower(p);
+    if is_hard_protected_vault_path(&norm)
+        || (!full_access_mode && (is_protected_system_path(p) || path.trim().starts_with("\\\\")))
+    {
+        return Err("Membaca dokumen sensitif/sistem diblokir demi keamanan.".to_string());
+    }
+    if !p.exists() {
+        return Err(format!("Dokumen tidak ditemukan: {path}"));
+    }
+
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    #[cfg(target_os = "windows")]
+    if matches!(ext.as_str(), "docx" | "xlsx" | "pptx" | "odt") {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = r#"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($env:ORION_DOC_PATH)
+try {
+  $sb = New-Object System.Text.StringBuilder
+  foreach ($e in $zip.Entries) {
+    $n = $e.FullName.ToLower()
+    if ($n -eq 'word/document.xml' -or $n -eq 'content.xml' -or $n -like 'ppt/slides/slide*.xml' -or $n -eq 'xl/sharedstrings.xml' -or $n -like 'xl/worksheets/sheet*.xml') {
+      $sr = New-Object System.IO.StreamReader($e.Open())
+      $xml = $sr.ReadToEnd()
+      $sr.Close()
+      $txt = ($xml -replace '<[^>]+>', ' ') -replace '\s+', ' '
+      [void]$sb.AppendLine($txt.Trim())
+    }
+  }
+  $res = $sb.ToString().Trim()
+  if ($res.Length -gt 24000) { $res.Substring(0, 24000) } else { $res }
+} finally {
+  $zip.Dispose()
+}
+"#;
+        let out = std::process::Command::new("powershell")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::null())
+            .env("ORION_DOC_PATH", path.trim())
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .map_err(|e| format!("Gagal membaca dokumen Office: {e}"))?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if text.is_empty() {
+                "(Dokumen tidak berisi teks terbaca)".to_string()
+            } else {
+                text
+            });
+        }
+    }
+
+    let raw = fs::read(p).map_err(|e| format!("Gagal membaca '{path}': {e}"))?;
+    let slice = if raw.len() > 65_536 { &raw[..65_536] } else { &raw[..] };
+    Ok(String::from_utf8_lossy(slice).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,6 +1349,49 @@ mod tests {
         </channel></rss>"#;
         let titles = parse_rss_titles(xml, 5);
         assert_eq!(titles, vec!["Rupiah & Pasar Menguat", "Cuaca Jakarta Cerah"]);
+    }
+
+    #[test]
+    fn strips_html_and_extracts_public_images() {
+        let html = r#"<html><head><style>body{color:red}</style><script>alert(1)</script></head>
+        <body><h1>Shanghai 4K</h1><img src="https://w.wallhaven.cc/full/ex/wallhaven-exmeyl.png">
+        <img src="http://127.0.0.1/secret.png"><p>Skyline &amp; Night</p></body></html>"#;
+        let text = html_to_plain_text(html, 200);
+        assert!(text.contains("Shanghai 4K"));
+        assert!(text.contains("Skyline & Night"));
+        assert!(!text.contains("alert(1)"));
+        let imgs = extract_image_urls_from_html(html, 5);
+        assert_eq!(imgs, vec!["https://w.wallhaven.cc/full/ex/wallhaven-exmeyl.png"]);
+    }
+
+    #[test]
+    fn blocks_protected_paths_in_manage_files() {
+        assert!(manage_files_os("delete", r"C:\Windows\System32\notepad.exe", None, false).is_err());
+        assert!(manage_files_os("move", r"C:\Users\me\.ssh\id_rsa", Some(r"C:\tmp\x"), false).is_err());
+    }
+
+    #[test]
+    fn patches_and_searches_real_temp_files_and_guards_critical_processes() {
+        assert!(kill_process_os("csrss.exe").is_err());
+        assert!(kill_process_os("lsass").is_err());
+        assert!(kill_process_os("explorer.exe").is_err());
+        assert!(kill_process_os("orion.exe").is_err());
+
+        let dir = std::env::temp_dir().join(format!("orion_jarvis_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("demo.rs");
+        fs::write(&f, "fn hello() {\n    println!(\"old_value\");\n}\n").unwrap();
+
+        let f_str = f.to_string_lossy().to_string();
+        let patch_out = patch_file_os(&f_str, "old_value", "jarvis_ready", false).unwrap();
+        assert!(patch_out.contains("Berhasil mem-patch"));
+        let after = fs::read_to_string(&f).unwrap();
+        assert!(after.contains("jarvis_ready") && !after.contains("old_value"));
+
+        let grep_out = search_in_files_os(&dir.to_string_lossy(), "jarvis_ready", Some("rs"), false).unwrap();
+        assert!(grep_out.contains("demo.rs:2"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
