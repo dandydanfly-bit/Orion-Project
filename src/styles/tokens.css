@@ -10,41 +10,41 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Core Surfaces (Architectural Matte Carbon) */
-  --ui-bg: #0d0e11;
-  --ui-bg-solid: #0d0e11;
-  --ui-sidebar: #111317;
-  --ui-card: #14161b;
-  --ui-card-hover: #1b1e25;
-  --ui-card-elevated: #181a20;
-  --ui-input: #0a0b0e;
-  --ui-input-hover: #101217;
-  --ui-border: rgba(244, 243, 239, 0.085);
-  --ui-border-strong: rgba(244, 243, 239, 0.16);
-  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  /* Core Surfaces (Architectural Deep Carbon — Orion v4.0 OMEGA) */
+  --ui-bg: #090a0d;
+  --ui-bg-solid: #090a0d;
+  --ui-sidebar: #0e1015;
+  --ui-card: #12151c;
+  --ui-card-hover: #181c26;
+  --ui-card-elevated: #151922;
+  --ui-input: #07080b;
+  --ui-input-hover: #0d0f14;
+  --ui-border: rgba(240, 244, 248, 0.08);
+  --ui-border-strong: rgba(240, 244, 248, 0.16);
+  --ui-specular: inset 0 1px 0 rgba(255, 255, 255, 0.055);
 
-  /* Floating Pill Surface — High opacity (0.96) so dense IDE code never bleeds through */
-  --orion-glass-bg: rgba(13, 14, 17, 0.96);
-  --orion-glass-border: rgba(244, 243, 239, 0.13);
-  --orion-surface-subtle: rgba(244, 243, 239, 0.06);
-  --orion-surface-user: #1e2028;
-  --orion-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 2px 10px rgba(0, 0, 0, 0.42);
+  /* Floating Command Center Surface — High opacity (0.97) for razor-sharp contrast over any app */
+  --orion-glass-bg: rgba(10, 12, 16, 0.97);
+  --orion-glass-border: rgba(240, 244, 248, 0.13);
+  --orion-surface-subtle: rgba(240, 244, 248, 0.055);
+  --orion-surface-user: #181d27;
+  --orion-shadow: 0 28px 72px rgba(0, 0, 0, 0.78), 0 4px 16px rgba(0, 0, 0, 0.48);
 
-  /* Editorial Typography */
-  --orion-text-primary: #f4f3ef;
-  --orion-text-secondary: #9a9891;
-  --ui-text-tertiary: #686762;
+  /* Executive Typography */
+  --orion-text-primary: #f3f5f8;
+  --orion-text-secondary: #98a2b3;
+  --ui-text-tertiary: #667085;
 
-  /* Restrained Precision Accent (Warm Titanium + International Signal Amber) */
-  --orion-accent: #e8e6df;
-  --ui-accent-2: #d97706;
-  --ui-accent-grad: #f4f3ef;
-  --ui-accent-soft: rgba(244, 243, 239, 0.10);
-  --ui-accent-border: rgba(244, 243, 239, 0.28);
-  --ui-accent-text: #f4f3ef;
+  /* Precision Executive Accents (Ice Cobalt + Stark Signal Amber) */
+  --orion-accent: #38bdf8;
+  --ui-accent-2: #f59e0b;
+  --ui-accent-grad: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+  --ui-accent-soft: rgba(56, 189, 248, 0.11);
+  --ui-accent-border: rgba(56, 189, 248, 0.34);
+  --ui-accent-text: #7dd3fc;
 
-  --ui-violet-soft: rgba(217, 119, 6, 0.14);
-  --ui-violet-border: rgba(217, 119, 6, 0.38);
+  --ui-violet-soft: rgba(245, 158, 11, 0.13);
+  --ui-violet-border: rgba(245, 158, 11, 0.40);
   --ui-violet-text: #fbbf24;
 
   --ui-success: #10b981;
@@ -326,8 +326,20 @@ textarea:not(.orion-pill-input):focus-visible {
 }
 
 .orion-orb {
-  background: var(--ui-accent-2);
-  box-shadow: 0 0 0 2px var(--ui-violet-soft);
+  background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 100%);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.20), 0 0 12px rgba(56, 189, 248, 0.45);
+}
+
+.orion-mono {
+  font-family: var(--orion-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.orion-jarvis-active {
+  background: linear-gradient(135deg, #f59e0b 0%, #fbbf24 100%);
+  border-color: rgba(251, 191, 36, 0.85);
+  color: #090a0d;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 .orion-input {

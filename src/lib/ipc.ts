@@ -150,6 +150,20 @@ export interface CursorAgent {
   visible: boolean;
 }
 
+export interface LiveTelemetrySnapshot {
+  cpu_pct: number;
+  ram_used_gb: number;
+  ram_total_gb: number;
+  active_provider_id: string;
+  active_provider_label: string;
+  active_model: string;
+  failover_ready_count: number;
+  memory_count: number;
+  scheduled_count: number;
+  tool_count: number;
+  jarvis_active: boolean;
+}
+
 export interface SystemSpecsSnapshot {
   os_name: string;
   os_version: string;
@@ -347,6 +361,7 @@ export const ORION_EVENTS = {
 
 export const orionIpc = {
   getAppState: () => invoke<AppStateSnapshot>("get_app_state"),
+  getLiveTelemetry: () => invoke<LiveTelemetrySnapshot>("get_live_telemetry"),
   getPreferences: () => invoke<OrionPreferences>("get_preferences"),
   updatePreferences: (preferences: OrionPreferences) =>
     invoke<OrionPreferences>("update_preferences", { preferences }),

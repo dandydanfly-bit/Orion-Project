@@ -1,7 +1,7 @@
 [package]
 name = "orion"
-version = "3.0.0"
-description = "Orion — Personal OS-Level AI Companion"
+version = "4.0.0"
+description = "Orion v4.0 — Autonomous Multi-Agent OS Intelligence"
 authors = ["Orion Contributors"]
 edition = "2021"
 

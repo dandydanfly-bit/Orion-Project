@@ -24,6 +24,7 @@ import {
   type AppStateSnapshot,
   type Attachment,
   type ConversationSummary,
+  type LiveTelemetrySnapshot,
   type StoredMessage,
 } from "../../lib/ipc";
 import { applyTheme } from "../../lib/theme";
@@ -81,6 +82,7 @@ export function PillApp() {
   const [transcribing, setTranscribing] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [appState, setAppState] = useState<AppStateSnapshot | null>(null);
+  const [telemetry, setTelemetry] = useState<LiveTelemetrySnapshot | null>(null);
   const [agentActions, setAgentActions] = useState<AgentActionResultEvent[]>([]);
   const [agentPlan, setAgentPlan] = useState<AgentPlanEvent | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<AgentConfirmEvent | null>(null);
@@ -96,13 +98,22 @@ export function PillApp() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    void orionIpc
-      .getAppState()
-      .then((s) => {
-        setAppState(s);
-        applyTheme(s.theme);
-      })
-      .catch(() => {});
+    const syncStateAndTelemetry = () => {
+      void orionIpc
+        .getAppState()
+        .then((s) => {
+          setAppState(s);
+          applyTheme(s.theme);
+        })
+        .catch(() => {});
+      void orionIpc
+        .getLiveTelemetry()
+        .then((t) => setTelemetry(t))
+        .catch(() => {});
+    };
+
+    syncStateAndTelemetry();
+    window.addEventListener("focus", syncStateAndTelemetry);
 
     void orionIpc
       .getPreferences()
@@ -259,6 +270,7 @@ export function PillApp() {
 
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("focus", syncStateAndTelemetry);
       unlistenChunk?.();
       unlistenStatus?.();
       unlistenPrefs?.();
@@ -280,7 +292,7 @@ export function PillApp() {
       historyOpen || messages.length > 0 || streamingText || error || streaming || agentPlan,
     );
     const hasChips = attachments.length > 0;
-    const targetHeight = hasPanel ? 540 : hasChips ? 136 : 76;
+    const targetHeight = hasPanel ? 580 : hasChips ? 138 : 78;
     void orionIpc.setPillHeight(targetHeight);
   }, [historyOpen, messages.length, streamingText, error, streaming, attachments.length, agentPlan]);
 
@@ -580,17 +592,36 @@ export function PillApp() {
     >
       <form
         onSubmit={submitPrompt}
-        className="orion-glass flex items-center gap-2 px-3.5 h-[56px] shrink-0 transition-[background-color,border-color,box-shadow]"
+        className="orion-glass flex items-center gap-2 px-3 h-[58px] shrink-0 transition-[background-color,border-color,box-shadow]"
         style={{
           borderRadius: "var(--radius-pill)",
-          borderColor: dragging ? "var(--orion-accent)" : undefined,
+          borderColor: dragging
+            ? "var(--orion-accent)"
+            : appState?.agent_mode === "takeover" && appState?.full_access_mode
+              ? "rgba(245, 158, 11, 0.42)"
+              : undefined,
           boxShadow: dragging
-            ? "0 0 0 2px var(--ui-accent-soft), 0 0 24px rgba(245, 158, 11, 0.34)"
+            ? "0 0 0 2px var(--ui-accent-soft), 0 0 24px rgba(56, 189, 248, 0.34)"
             : undefined,
         }}
       >
         <div
-          className={`w-3.5 h-3.5 rounded-full shrink-0 transition-transform ${
+          data-tauri-drag-region
+          className="flex items-center justify-center w-4 h-7 shrink-0 cursor-grab active:cursor-grabbing opacity-40 hover:opacity-85 transition-opacity"
+          title="Geser Command Center Orion"
+        >
+          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor" style={{ pointerEvents: "none" }}>
+            <circle cx="2.5" cy="2.5" r="1.1" />
+            <circle cx="7.5" cy="2.5" r="1.1" />
+            <circle cx="2.5" cy="7" r="1.1" />
+            <circle cx="7.5" cy="7" r="1.1" />
+            <circle cx="2.5" cy="11.5" r="1.1" />
+            <circle cx="7.5" cy="11.5" r="1.1" />
+          </svg>
+        </div>
+
+        <div
+          className={`w-3 h-3 rounded-full shrink-0 transition-transform ${
             !orbStyle ? "orion-orb" : ""
           } ${
             streaming || appState?.status === "thinking" || appState?.status === "listening"
@@ -598,7 +629,7 @@ export function PillApp() {
               : ""
           }`}
           style={orbStyle}
-          title={`Provider: ${appState?.active_provider_id ?? "gemini"}`}
+          title={`Provider: ${telemetry?.active_provider_label ?? appState?.active_provider_id ?? "gemini"} (${telemetry?.active_model ?? ""})`}
         />
 
         <button
@@ -781,7 +812,7 @@ export function PillApp() {
       {showPanel && (
         <section
           className="orion-glass flex flex-col overflow-hidden flex-1"
-          style={{ borderRadius: "var(--radius-pill-expanded)", maxHeight: "460px" }}
+          style={{ borderRadius: "var(--radius-pill-expanded)", maxHeight: "502px" }}
         >
           {historyOpen ? (
             <div className="orion-scroll flex-1 overflow-y-auto p-3 flex flex-col gap-1.5">
@@ -1109,30 +1140,39 @@ export function PillApp() {
           )}
 
           <div
-            className="flex flex-wrap items-center justify-between gap-1.5 px-3 py-2 border-t text-[11px]"
+            className="flex items-center justify-between gap-2 px-3 py-2 border-t text-[11px]"
             style={{
               borderColor: "var(--orion-glass-border)",
               background: "var(--ui-sidebar)",
             }}
           >
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={handleNewChat}
-                className="orion-btn orion-btn-ghost !py-1 !px-2.5 !text-[11px]"
+                className="orion-btn orion-btn-ghost !py-1 !px-2 !text-[10.5px] shrink-0"
               >
-                + New Chat
+                + New
               </button>
-              <span
-                className="px-2 py-0.5 rounded-full text-[10px] font-medium border orion-muted"
+              <button
+                type="button"
+                onClick={() => void orionIpc.openSettingsWindow()}
+                className="px-2 py-0.5 rounded-full text-[10px] font-medium border orion-muted cursor-pointer truncate max-w-[110px] hover:opacity-100"
                 style={{
                   background: "var(--ui-card)",
                   borderColor: "var(--ui-border)",
                 }}
+                title={`Provider aktif: ${telemetry?.active_provider_label ?? appState?.active_provider_id ?? "orion"} · ${telemetry?.active_model ?? ""} (${telemetry?.failover_ready_count ?? 1} failover siap)`}
               >
                 {appState?.active_provider_id ?? "orion"}
-              </span>
-              <div className="flex items-center gap-1">
+              </button>
+              <div
+                className="flex items-center p-0.5 rounded-lg border shrink-0"
+                style={{
+                  background: "var(--ui-input)",
+                  borderColor: "var(--ui-border)",
+                }}
+              >
                 {(["watch", "assist", "takeover"] as AgentMode[]).map((m) => {
                   const active = (appState?.agent_mode ?? "assist") === m;
                   return (
@@ -1142,18 +1182,13 @@ export function PillApp() {
                       onClick={() =>
                         void orionIpc.setAgentMode(m).then((s) => setAppState(s)).catch(() => {})
                       }
-                      className="px-1.5 py-0.5 rounded text-[9.5px] uppercase tracking-wider font-semibold cursor-pointer border"
+                      className="px-1.5 py-0.5 rounded-md text-[9.5px] uppercase tracking-wider font-semibold cursor-pointer border-0 transition-colors"
                       style={{
                         background: active
                           ? m === "takeover"
                             ? "var(--ui-warn-soft)"
                             : "var(--ui-accent-soft)"
                           : "transparent",
-                        borderColor: active
-                          ? m === "takeover"
-                            ? "var(--ui-warn-border)"
-                            : "var(--ui-accent-border)"
-                          : "var(--ui-border)",
                         color: active
                           ? m === "takeover"
                             ? "var(--ui-warn-text)"
@@ -1165,7 +1200,7 @@ export function PillApp() {
                           ? "Watch: hanya lihat & saran"
                           : m === "assist"
                             ? "Assist: kerja aman & tunggu kamu idle 3 detik"
-                            : "Takeover: kontrol penuh + border layar (Ctrl+Alt+O Stop)"
+                            : "Takeover: kontrol penuh + border layar"
                       }
                     >
                       {m}
@@ -1181,60 +1216,76 @@ export function PillApp() {
                       !appState?.confirm_dangerous_actions;
                     void orionIpc
                       .setJarvisMode(!isJarvis)
-                      .then((s) => setAppState(s))
+                      .then((s) => {
+                        setAppState(s);
+                        void orionIpc.getLiveTelemetry().then((t) => setTelemetry(t)).catch(() => {});
+                      })
                       .catch(() => {});
                   }}
-                  className="px-1.5 py-0.5 rounded text-[9.5px] uppercase tracking-wider font-bold cursor-pointer border transition-all"
+                  className={`px-2 py-0.5 rounded-md text-[9.5px] uppercase tracking-wider font-bold cursor-pointer border transition-all ml-0.5 ${
+                    appState?.agent_mode === "takeover" &&
+                    appState?.full_access_mode &&
+                    !appState?.confirm_dangerous_actions
+                      ? "orion-jarvis-active"
+                      : ""
+                  }`}
                   style={
                     appState?.agent_mode === "takeover" &&
                     appState?.full_access_mode &&
                     !appState?.confirm_dangerous_actions
-                      ? {
-                          background: "var(--ui-accent-grad)",
-                          borderColor: "var(--ui-accent-border)",
-                          color: "#111113",
-                          boxShadow: "0 0 10px rgba(245, 158, 11, 0.45)",
-                        }
+                      ? undefined
                       : {
                           background: "transparent",
-                          borderColor: "var(--ui-border)",
-                          color: "var(--ui-text-tertiary)",
+                          borderColor: "transparent",
+                          color: "var(--ui-warn-text)",
                         }
                   }
-                  title="J.A.R.V.I.S. Overdrive (1-Klik): Takeover + Full Access + Auto-Execute + Swarm 10 Agen + 18 Putaran Otonom (anti-brick & Ctrl+Alt+O tetap aktif)"
+                  title="J.A.R.V.I.S. Overdrive (1-Klik): 37 Tool Penuh + Swarm 10 Agen Otonom + 18 Putaran (anti-brick & Ctrl+Alt+O tetap aktif)"
                 >
                   JARVIS
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void orionIpc.emergencyStopAll().then((s) => setAppState(s)).catch(() => {})
-                  }
-                  className="px-1.5 py-0.5 rounded text-[9.5px] font-semibold cursor-pointer border"
-                  style={{
-                    background: "var(--ui-danger-soft)",
-                    borderColor: "var(--ui-danger-border)",
-                    color: "var(--ui-danger-text)",
-                  }}
-                  title="Emergency Stop (Ctrl+Alt+O / Esc 2x)"
-                >
-                  STOP
-                </button>
               </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void orionIpc.emergencyStopAll().then((s) => setAppState(s)).catch(() => {})
+                }
+                className="px-2 py-0.5 rounded-md text-[9.5px] font-bold cursor-pointer border shrink-0"
+                style={{
+                  background: "var(--ui-danger-soft)",
+                  borderColor: "var(--ui-danger-border)",
+                  color: "var(--ui-danger-text)",
+                }}
+                title="Emergency Stop (Ctrl+Alt+O / Esc 2x)"
+              >
+                STOP
+              </button>
               {continuousVoiceActive && (
                 <span
-                  className="px-2 py-0.5 rounded-full text-[10px] font-medium border"
+                  className="px-1.5 py-0.5 rounded-full text-[9.5px] font-semibold border shrink-0"
                   style={{
                     background: "var(--ui-success-soft)",
                     borderColor: "var(--ui-success-border)",
                     color: "var(--ui-success-text)",
                   }}
                 >
-                  {voiceMode === "full_mic" ? "Full Mic ON" : "Hey Orion ON"}
+                  {voiceMode === "full_mic" ? "MIC" : "WAKE"}
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {telemetry && (
+                <span
+                  className="orion-mono text-[9.5px] px-1.5 py-0.5 rounded-md border orion-tertiary"
+                  style={{
+                    background: "var(--ui-input)",
+                    borderColor: "var(--ui-border)",
+                  }}
+                  title={`CPU ${telemetry.cpu_pct}% · RAM ${telemetry.ram_used_gb}/${telemetry.ram_total_gb} GB · ${telemetry.tool_count} tools · ${telemetry.memory_count} memori`}
+                >
+                  {Math.round(telemetry.cpu_pct)}% · {telemetry.ram_used_gb.toFixed(1)}G
+                </span>
+              )}
               {(streamingText || lastAssistant) && (
                 <>
                   <button

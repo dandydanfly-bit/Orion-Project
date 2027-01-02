@@ -86,6 +86,16 @@ async fn build_snapshot(state: &AppState) -> AppStateSnapshot {
 
 fn ensure_default_providers_present(cfg: &mut PersistedConfig) -> bool {
     let mut changed = false;
+    // Remove legacy offline Demo dummy provider so only real AI models & local servers appear.
+    let before = cfg.providers.len();
+    cfg.providers.retain(|p| p.kind != ProviderKind::Demo && p.id != "demo");
+    if cfg.providers.len() != before {
+        changed = true;
+    }
+    if cfg.preferences.active_provider_id == "demo" {
+        cfg.preferences.active_provider_id = "gemini".to_string();
+        changed = true;
+    }
     // Auto-migrate retired provider models so existing user configs never hit HTTP 404 on startup.
     for p in &mut cfg.providers {
         if p.id == "gemini" && p.model.eq_ignore_ascii_case("gemini-2.5-flash") {
@@ -114,9 +124,9 @@ fn position_status_dot_with_size(app: &AppHandle, pos: DotPosition, expanded: bo
         return;
     };
     let (w, h) = if expanded {
-        (244.0, 358.0)
+        (268.0, 412.0)
     } else {
-        (44.0, 26.0)
+        (48.0, 26.0)
     };
     let _ = win.set_size(LogicalSize::new(w, h));
     if let Ok(Some(monitor)) = win.current_monitor() {
@@ -141,8 +151,8 @@ fn position_pill(app: &AppHandle) {
     let scale = monitor.scale_factor();
     let screen_w = monitor.size().width as f64 / scale;
     let screen_h = monitor.size().height as f64 / scale;
-    let x = (screen_w - 580.0) / 2.0;
-    let y = (screen_h * 0.20).max(48.0);
+    let x = (screen_w - 700.0) / 2.0;
+    let y = (screen_h * 0.16).max(46.0);
     let _ = win.set_position(LogicalPosition::new(x, y));
 }
 
@@ -234,12 +244,12 @@ fn open_settings_internal(app: &AppHandle) {
         SETTINGS_WINDOW,
         WebviewUrl::App("src/windows/settings/index.html".into()),
     )
-    .title("Orion — Settings")
-    .inner_size(820.0, 580.0)
+    .title("Orion — Command Console")
+    .inner_size(900.0, 620.0)
     .center()
     .resizable(false)
     .transparent(false)
-    .background_color(Color(24, 24, 28, 255))
+    .background_color(Color(9, 10, 13, 255))
     .decorations(false)
     .focused(true)
     .on_page_load(|_win, payload| {
@@ -368,54 +378,159 @@ struct AgentBatchReport {
 
 type FailoverChain = Vec<(String, String, Arc<dyn ai::AiProvider>)>;
 
-/// Executes a single AI specialist call through the resilient failover chain (used by `spawn_parallel_subagents`).
+/// Runs a TRUE autonomous tool-using Mini-ReAct loop (up to 4 tool rounds) for one specialist
+/// worker inside `spawn_parallel_subagents`. Each concurrent specialist can search the web, read/write
+/// files, run Python/Node/PowerShell scripts, call REST APIs, and verify outputs independently!
+#[allow(clippy::too_many_arguments)]
 async fn run_specialist_subagent_call(
+    app: &AppHandle,
+    state: &AppState,
     failover_chain: &FailoverChain,
+    slot_idx: usize,
     role: &str,
     goal: &str,
-    emergency_stop: &Arc<std::sync::atomic::AtomicBool>,
+    assist_mode: bool,
+    full_access_mode: bool,
+    confirm_dangerous: bool,
 ) -> Result<String, String> {
+    let sub_tools = agent::subagent_tool_definitions();
     let sys_prompt = format!(
-        "Kamu adalah agen spesialis '{role}' dalam J.A.R.V.I.S. Multi-Agent Swarm Orion. \
-Kerjakan tugasmu secara mendalam, akurat, langsung dapat dipakai (kode lengkap / analisis tajam / dokumen siap simpan), \
-tanpa basa-basi. Cocokkan bahasa perintah pengguna."
+        "Kamu adalah agen spesialis otonom '{role}' dalam ORION v4.0 OMEGA Parallel Swarm. \
+Kamu memiliki akses tool nyata (web_search, fetch_webpage, http_request, read/write/patch file, run_script Python/Node/PS, system_control, search_wallpaper, dll.). \
+ATURAN: Kerjakan tugasmu SECARA NYATA (tanpa data palsu/dummy), verifikasi hasilnya, dan tutup dengan ringkasan padat & faktual."
     );
-    let req = ChatRequest {
-        system_prompt: sys_prompt,
-        user_message: goal.to_string(),
-        screen_context: None,
-        dropped_files: Vec::new(),
-        history: Vec::new(),
-        tools: Vec::new(),
-    };
-    let mut last_err = "Tidak ada provider AI tersedia.".to_string();
-    for (cand_idx, (_pid, _model, provider)) in failover_chain.iter().enumerate() {
-        let max_attempts = if cand_idx == 0 { 2 } else { 1 };
-        for attempt in 0..max_attempts {
-            if emergency_stop.load(Ordering::Relaxed) {
-                return Err("Dihentikan darurat.".to_string());
-            }
-            match provider.stream_chat_turn(req.clone(), Box::new(|_| {})).await {
-                Ok(resp) => {
-                    let clean = resp.text.trim().to_string();
-                    return Ok(if clean.is_empty() {
-                        "(Selesai tanpa teks)".to_string()
-                    } else {
-                        clean.chars().take(4000).collect()
-                    });
+    let mut history: Vec<ChatMessage> = Vec::new();
+    let mut next_msg = goal.to_string();
+    let mut final_notes: Vec<String> = Vec::new();
+
+    for round in 1..=4usize {
+        if state.emergency_stop.load(Ordering::Relaxed) {
+            return Err("Dihentikan darurat.".to_string());
+        }
+        let req = ChatRequest {
+            system_prompt: sys_prompt.clone(),
+            user_message: next_msg.clone(),
+            screen_context: None,
+            dropped_files: Vec::new(),
+            history: history.clone(),
+            tools: sub_tools.clone(),
+        };
+
+        let mut turn_res: Result<ai::ChatResponse, String> =
+            Err("Tidak ada provider AI tersedia.".to_string());
+        'cand: for (cand_idx, (_pid, _model, provider)) in failover_chain.iter().enumerate() {
+            let max_attempts = if cand_idx == 0 { 2 } else { 1 };
+            for attempt in 0..max_attempts {
+                if state.emergency_stop.load(Ordering::Relaxed) {
+                    return Err("Dihentikan darurat.".to_string());
                 }
-                Err(err) => {
-                    last_err = err.to_string();
-                    if !err.is_transient() {
-                        return Err(last_err);
+                match provider.stream_chat_turn(req.clone(), Box::new(|_| {})).await {
+                    Ok(resp) => {
+                        turn_res = Ok(resp);
+                        break 'cand;
                     }
-                    let backoff = if attempt == 0 { 650 } else { 1300 };
-                    tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                    Err(err) => {
+                        let msg = err.to_string();
+                        if !err.is_transient() {
+                            turn_res = Err(msg);
+                            break 'cand;
+                        }
+                        turn_res = Err(msg);
+                        let backoff = if attempt == 0 { 650 } else { 1300 };
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                    }
                 }
             }
         }
+
+        let resp = turn_res?;
+        let mut actions = agent::tool_calls_to_actions(&resp.tool_calls);
+        if actions.is_empty() {
+            actions = agent::extract_agent_actions(&resp.text);
+        }
+        // Never allow recursive subagent spawning inside a subagent.
+        actions.retain(|a| !matches!(a, agent::AgentAction::SpawnParallelSubagents { .. }));
+
+        if actions.is_empty() || round == 4 {
+            let text = resp.text.trim().to_string();
+            if !text.is_empty() {
+                final_notes.push(text.chars().take(3600).collect());
+            }
+            break;
+        }
+
+        let mut step_lines: Vec<String> = Vec::new();
+        for act in actions.into_iter().take(6) {
+            if state.emergency_stop.load(Ordering::Relaxed) {
+                return Err("Dihentikan darurat.".to_string());
+            }
+            let lbl = act.display_label();
+            if confirm_dangerous && act.is_dangerous() {
+                step_lines.push(format!(
+                    "⚠ {lbl}: dilewati di sub-agen karena konfirmasi aksi berisiko aktif (aktifkan JARVIS Overdrive untuk auto-eksekusi penuh)."
+                ));
+                continue;
+            }
+            {
+                let mut guard = state.inner.write().await;
+                let hint = format!("{role} · {}", act.cursor_phase_label());
+                if slot_idx == 0 {
+                    guard.cursor_mode = CursorMode::Pointing;
+                    guard.cursor_hint = Some(hint);
+                } else if let Some(slot) = guard.cursors.get_mut(slot_idx) {
+                    slot.mode = CursorMode::Pointing;
+                    slot.hint = Some(hint);
+                }
+            }
+            state.emit_cursor(app).await;
+
+            let act_run = act.clone();
+            let act_ver = act.clone();
+            let exec_res = tokio::task::spawn_blocking(move || {
+                agent::execute_action_with_options(&act_run, assist_mode, full_access_mode)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let (ok, out) = match exec_res {
+                Ok(raw_out) => {
+                    let v = tokio::task::spawn_blocking(move || agent::verify_action(&act_ver))
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                    match v {
+                        Ok(vm) if vm != "OK" => (true, format!("{raw_out} ({vm})")),
+                        Ok(_) => (true, raw_out),
+                        Err(ve) => (false, format!("Verifikasi gagal: {ve}")),
+                    }
+                }
+                Err(e) => (false, e),
+            };
+            let _ = state.db.record_action_log(&format!("Swarm[{role}]"), &lbl, ok, &out);
+            let clipped: String = out.chars().take(1800).collect();
+            step_lines.push(format!("{} {lbl}: {clipped}", if ok { "✓" } else { "✗" }));
+        }
+
+        let summary_turn = if resp.text.trim().is_empty() {
+            format!("[Sub-agen {role} menjalankan {} tool]", step_lines.len())
+        } else {
+            resp.text
+        };
+        history.push(ChatMessage {
+            role: ChatRole::Assistant,
+            content: summary_turn,
+        });
+        next_msg = format!(
+            "[Hasil Tool Putaran {round}/4]\n{}\nLanjutkan jika masih ada langkah tersisa, atau berikan laporan final padat tentang hasil nyata yang sudah dicapai.",
+            step_lines.join("\n")
+        );
+        final_notes.push(step_lines.join("\n"));
     }
-    Err(last_err)
+
+    let joined = final_notes.join("\n\n");
+    Ok(if joined.trim().is_empty() {
+        "(Selesai)".to_string()
+    } else {
+        joined.chars().take(4800).collect()
+    })
 }
 
 /// Runs app-integrated actions (SQLite memory, Windows Toast notification, Background Scheduler,
@@ -449,10 +564,13 @@ async fn execute_app_or_os_action(
         } => {
             let wait_s = (*delay_secs).clamp(5, 86_400);
             let app_c = app.clone();
+            let counter = state.active_scheduled_tasks.clone();
             let lbl = label.clone();
             let prm = prompt.clone();
+            counter.fetch_add(1, Ordering::Relaxed);
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(std::time::Duration::from_secs(wait_s)).await;
+                counter.fetch_sub(1, Ordering::Relaxed);
                 let _ = app_c
                     .notification()
                     .builder()
@@ -506,14 +624,27 @@ async fn execute_app_or_os_action(
             sync_ai_cursor_visibility(app, true);
             state.emit_cursor(app).await;
 
+            let confirm_dangerous_sub = state.inner.read().await.preferences.confirm_dangerous_actions;
             let mut set = tokio::task::JoinSet::new();
             for (i, t) in tasks.iter().take(count).enumerate() {
+                let app_c = app.clone();
+                let state_c = state.clone();
                 let chain = failover_chain.clone();
                 let role = t.role.clone();
                 let goal = t.goal.clone();
-                let stop_flag = state.emergency_stop.clone();
                 set.spawn(async move {
-                    let res = run_specialist_subagent_call(&chain, &role, &goal, &stop_flag).await;
+                    let res = run_specialist_subagent_call(
+                        &app_c,
+                        &state_c,
+                        &chain,
+                        i,
+                        &role,
+                        &goal,
+                        assist_mode,
+                        full_access_mode,
+                        confirm_dangerous_sub,
+                    )
+                    .await;
                     (i, role, res)
                 });
             }
@@ -1454,6 +1585,88 @@ async fn preview_screen_for_ai(state: State<'_, AppState>) -> Result<ScreenPrevi
             message: format!("Capture diblokir (tidak ada gambar yang dikirim ke AI): {reason}"),
         }),
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct LiveTelemetrySnapshot {
+    cpu_pct: f32,
+    ram_used_gb: f64,
+    ram_total_gb: f64,
+    active_provider_id: String,
+    active_provider_label: String,
+    active_model: String,
+    failover_ready_count: usize,
+    memory_count: usize,
+    scheduled_count: usize,
+    tool_count: usize,
+    jarvis_active: bool,
+}
+
+#[tauri::command]
+async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetrySnapshot, String> {
+    let (
+        active_provider_id,
+        active_provider_label,
+        active_model,
+        failover_ready_count,
+        jarvis_active,
+    ) = {
+        let guard = state.inner.read().await;
+        let active = guard.active_provider();
+        let pid = active
+            .map(|p| p.id.clone())
+            .unwrap_or_else(|| guard.preferences.active_provider_id.clone());
+        let plabel = active
+            .map(|p| p.label.clone())
+            .unwrap_or_else(|| pid.clone());
+        let pmodel = active.map(|p| p.model.clone()).unwrap_or_default();
+        let backups = guard
+            .providers
+            .iter()
+            .filter(|p| !p.is_local() && p.requires_api_key() && keychain::has_api_key(&p.id))
+            .count();
+        let jarvis = guard.preferences.agent_mode == AgentMode::Takeover
+            && guard.preferences.full_access_mode
+            && !guard.preferences.confirm_dangerous_actions;
+        (pid, plabel, pmodel, backups, jarvis)
+    };
+
+    let memory_count = state.db.list_memories().map(|m| m.len()).unwrap_or(0);
+    let scheduled_count = state.active_scheduled_tasks.load(Ordering::Relaxed);
+    let tool_count = agent::agent_tool_definitions().len();
+
+    let (cpu_pct, ram_used_gb, ram_total_gb) = tokio::task::spawn_blocking(|| {
+        use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+        let mut sys = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_memory(MemoryRefreshKind::everything())
+                .with_cpu(CpuRefreshKind::nothing().with_cpu_usage()),
+        );
+        sys.refresh_cpu_usage();
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
+        let cpu = (sys.global_cpu_usage() * 10.0).round() / 10.0;
+        let used = ((sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        let total = ((sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
+        (cpu, used, total)
+    })
+    .await
+    .unwrap_or((0.0, 0.0, 0.0));
+
+    Ok(LiveTelemetrySnapshot {
+        cpu_pct,
+        ram_used_gb,
+        ram_total_gb,
+        active_provider_id,
+        active_provider_label,
+        active_model,
+        failover_ready_count,
+        memory_count,
+        scheduled_count,
+        tool_count,
+        jarvis_active,
+    })
 }
 
 #[tauri::command]
@@ -3080,25 +3293,18 @@ async fn cancel_active_chat(app: AppHandle, state: State<'_, AppState>) -> Resul
 // --- System Tray & Startup ---
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open_pill = MenuItem::with_id(app, "open_pill", "Buka Floating Pill", true, None::<&str>)?;
+    let open_pill = MenuItem::with_id(app, "open_pill", "Buka Command Center (2×Ctrl)", true, None::<&str>)?;
+    let jarvis_on = MenuItem::with_id(
+        app,
+        "jarvis_on",
+        "Aktifkan J.A.R.V.I.S. Overdrive (10 Agen)",
+        true,
+        None::<&str>,
+    )?;
     let toggle_cursor = MenuItem::with_id(
         app,
         "toggle_cursor",
-        "Toggle AI Cursor (Orion)",
-        true,
-        None::<&str>,
-    )?;
-    let demo_cursor = MenuItem::with_id(
-        app,
-        "demo_cursor",
-        "Tes Gerak AI Cursor",
-        true,
-        None::<&str>,
-    )?;
-    let demo_swarm = MenuItem::with_id(
-        app,
-        "demo_swarm",
-        "Tes Swarm Multi-Kursor (10 AI)",
+        "Toggle AI Swarm Cursors",
         true,
         None::<&str>,
     )?;
@@ -3170,12 +3376,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &open_pill,
+            &jarvis_on,
             &emergency_stop,
             &mode_menu,
             &sep1,
             &toggle_cursor,
-            &demo_cursor,
-            &demo_swarm,
             &toggle_screen,
             &toggle_voice,
             &toggle_privacy,
@@ -3188,12 +3393,19 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("Orion — Personal AI Companion")
+        .tooltip("Orion v4.0 OMEGA — Autonomous OS Intelligence")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             match id {
                 "open_pill" => toggle_pill_internal(app),
+                "jarvis_on" => {
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = app.state::<AppState>();
+                        let _ = set_jarvis_mode(app.clone(), state, true).await;
+                    });
+                }
                 "emergency_stop" => {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
@@ -3228,20 +3440,6 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
                         let _ = toggle_ai_cursor(app.clone(), state).await;
-                    });
-                }
-                "demo_cursor" => {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let state = app.state::<AppState>();
-                        let _ = demo_ai_cursor(app.clone(), state).await;
-                    });
-                }
-                "demo_swarm" => {
-                    let app = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let state = app.state::<AppState>();
-                        let _ = demo_cursor_swarm(app.clone(), state, Some(10)).await;
                     });
                 }
                 "toggle_screen" => {
@@ -3531,6 +3729,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_state,
+            get_live_telemetry,
             get_preferences,
             update_preferences,
             set_snooze,

@@ -543,7 +543,7 @@ export function SettingsApp() {
               border: "1px solid var(--ui-border)",
             }}
           >
-            <span className="text-[10.5px] font-semibold tracking-tight">Orion 3.0.0</span>
+            <span className="text-[10.5px] font-semibold tracking-tight">Orion 4.0 OMEGA</span>
             <span className="orion-tertiary text-[9.5px] font-mono">
               {prefs?.theme ?? "auto"}
             </span>
@@ -578,9 +578,71 @@ export function SettingsApp() {
           {tab === "general" && prefs && (
             <div className="flex flex-col gap-4">
               {renderSectionHeader(
-                "General",
-                "Perilaku startup, tampilan Cosmic Obsidian / Crisp Alabaster, shortcut, dan kursor AI.",
+                "Command Console · General",
+                "Kontrol J.A.R.V.I.S. Overdrive, Swarm 10 Agen Otonom, shortcut global, dan tampilan eksekutif.",
               )}
+
+              <section className="orion-card-accent p-4 flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13.5px] font-bold tracking-tight">
+                      J.A.R.V.I.S. Overdrive (Mode Otonom Penuh)
+                    </span>
+                    <span
+                      className="text-[9.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                      style={
+                        prefs.agent_mode === "takeover" &&
+                        prefs.full_access_mode &&
+                        !prefs.confirm_dangerous_actions
+                          ? { background: "#f59e0b", color: "#090a0d" }
+                          : { background: "var(--ui-card)", color: "var(--orion-text-secondary)" }
+                      }
+                    >
+                      {prefs.agent_mode === "takeover" &&
+                      prefs.full_access_mode &&
+                      !prefs.confirm_dangerous_actions
+                        ? "AKTIF"
+                        : "STANDBY"}
+                    </span>
+                  </div>
+                  <p className="orion-muted text-[11px] mt-1 mb-0 leading-relaxed">
+                    37 tool nyata · Swarm 10 agen paralel + sub-agen ber-tool (Web, Kode, Office, Python/Node/PS, Wallhaven 4K, Snap Window) · 18 putaran ReAct. Proteksi anti-brick, vault browser, dan Emergency Stop (Ctrl+Alt+O / Esc 2×) tetap terkunci permanen.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const active =
+                      prefs.agent_mode === "takeover" &&
+                      Boolean(prefs.full_access_mode) &&
+                      !prefs.confirm_dangerous_actions;
+                    void orionIpc
+                      .setJarvisMode(!active)
+                      .then(() =>
+                        setNotice({
+                          kind: "ok",
+                          text: !active
+                            ? "J.A.R.V.I.S. Overdrive diaktifkan (10 Agen · 37 Tool · Auto-Execute)."
+                            : "Kembali ke Mode Aman (Assist).",
+                        }),
+                      )
+                      .catch((e) => setNotice({ kind: "err", text: String(e) }));
+                  }}
+                  className={`orion-btn shrink-0 !px-3.5 !py-2 !text-[11.5px] !font-bold ${
+                    prefs.agent_mode === "takeover" &&
+                    prefs.full_access_mode &&
+                    !prefs.confirm_dangerous_actions
+                      ? "orion-btn-danger"
+                      : "orion-jarvis-active"
+                  }`}
+                >
+                  {prefs.agent_mode === "takeover" &&
+                  prefs.full_access_mode &&
+                  !prefs.confirm_dangerous_actions
+                    ? "Matikan Overdrive"
+                    : "Aktifkan JARVIS"}
+                </button>
+              </section>
 
               <section className="orion-card px-4 py-1.5">
                 <Toggle
@@ -653,7 +715,7 @@ export function SettingsApp() {
                           className="w-28"
                         />
                         <span className="text-[11.5px] font-semibold tabular-nums w-8 text-right">
-                          {prefs.max_agent_steps ?? 6}x
+                          {prefs.max_agent_steps ?? 12}x
                         </span>
                       </div>
                     </div>

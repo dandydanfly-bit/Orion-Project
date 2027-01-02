@@ -226,7 +226,7 @@ fn default_privacy_level() -> PrivacyLevel {
 }
 
 fn default_six_u8() -> u8 {
-    10
+    12
 }
 
 fn default_cursor_color() -> String {
@@ -330,7 +330,7 @@ impl Default for OrionPreferences {
             daily_token_budget: 0,
             full_access_mode: false,
             autonomous_loop_enabled: true,
-            max_agent_steps: 10,
+            max_agent_steps: 12,
         }
     }
 }
@@ -432,14 +432,6 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             base_url: "http://localhost:1234/v1".to_string(),
             model: "local-model".to_string(),
             fast_model: None,
-        },
-        ProviderConfig {
-            id: "demo".to_string(),
-            label: "Demo Sandbox (Offline)".to_string(),
-            kind: ProviderKind::Demo,
-            base_url: "local://demo-sandbox".to_string(),
-            model: "orion-demo-v2".to_string(),
-            fast_model: Some("orion-demo-v2".to_string()),
         },
     ]
 }
@@ -707,6 +699,7 @@ pub struct AppState {
     pub proactive: Arc<Mutex<ProactiveEngine>>,
     pub last_screen_frame: Arc<Mutex<Option<ScreenFrame>>>,
     pub cached_system_summary: Arc<RwLock<Option<String>>>,
+    pub active_scheduled_tasks: Arc<std::sync::atomic::AtomicUsize>,
     pub active_chat_abort: Arc<Mutex<Option<JoinHandle<()>>>>,
     pub active_request_id: Arc<RwLock<Option<String>>>,
 }
@@ -727,6 +720,7 @@ impl AppState {
             proactive: Arc::new(Mutex::new(ProactiveEngine::default())),
             last_screen_frame: Arc::new(Mutex::new(None)),
             cached_system_summary: Arc::new(RwLock::new(None)),
+            active_scheduled_tasks: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             active_chat_abort: Arc::new(Mutex::new(None)),
             active_request_id: Arc::new(RwLock::new(None)),
         }

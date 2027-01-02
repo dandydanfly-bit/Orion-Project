@@ -1,8 +1,8 @@
 {
   "name": "orion",
   "private": true,
-  "version": "3.0.0",
-  "description": "Orion — Personal OS-Level AI Companion (Tauri v2)",
+  "version": "4.0.0",
+  "description": "Orion v4.0 — Autonomous Multi-Agent OS Intelligence (Tauri v2)",
   "type": "module",
   "scripts": {
     "dev": "vite",

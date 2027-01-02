@@ -23,22 +23,24 @@
         <div class="menu-header">
           <span id="menu-dot" class="mini-dot standby"></span>
           <span id="menu-status" class="menu-status-text">Standby</span>
+          <span id="menu-telemetry" class="telemetry-badge">--%</span>
         </div>
 
         <button id="btn-open-pill" class="menu-btn primary" type="button">
-          Buka Floating Pill
+          <span>Command Center</span>
           <span id="kbd-shortcut" class="kbd">2×Ctrl</span>
+        </button>
+
+        <button id="btn-toggle-jarvis" class="menu-btn jarvis-row" type="button">
+          <span>J.A.R.V.I.S. Overdrive</span>
+          <span id="pill-jarvis" class="state-chip off">OFF</span>
         </button>
 
         <div class="menu-sep"></div>
 
         <button id="btn-toggle-cursor" class="menu-btn" type="button">
-          <span>AI Cursor (Orion)</span>
+          <span>AI Swarm Cursors</span>
           <span id="pill-cursor" class="state-chip on">ON</span>
-        </button>
-
-        <button id="btn-demo-swarm" class="menu-btn subtle" type="button">
-          Tes Swarm Multi-Kursor (1–10)
         </button>
 
         <button id="btn-toggle-privacy" class="menu-btn" type="button">
@@ -66,7 +68,10 @@
 
         <div class="menu-sep"></div>
 
-        <button id="btn-settings" class="menu-btn" type="button">Settings…</button>
+        <div class="footer-grid">
+          <button id="btn-settings" class="menu-btn compact" type="button">Console…</button>
+          <button id="btn-emergency-stop" class="menu-btn compact danger" type="button">STOP</button>
+        </div>
       </div>
     </div>
     <script type="module" src="./main.ts"></script>

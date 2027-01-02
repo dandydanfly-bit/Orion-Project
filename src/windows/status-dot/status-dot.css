@@ -150,8 +150,8 @@ body {
 }
 
 .quick-menu {
-  width: 228px;
-  padding: 9px;
+  width: 252px;
+  padding: 10px;
   box-sizing: border-box;
   border-radius: 16px;
   background: var(--dot-bg);
@@ -181,9 +181,63 @@ body {
 }
 
 .menu-status-text {
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.telemetry-badge {
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 9.5px;
+  color: var(--dot-muted);
+  background: var(--dot-chip-bg);
+  border: 1px solid var(--dot-sep);
+  padding: 1.5px 6px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.jarvis-row {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.24);
+  font-weight: 600;
+}
+
+.jarvis-row:hover {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.state-chip.jarvis {
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #090a0d;
+}
+
+.footer-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+}
+
+.menu-btn.compact {
+  justify-content: center;
+  padding: 5.5px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--dot-chip-bg);
+  border-color: var(--dot-sep);
+}
+
+.menu-btn.compact.danger {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.36);
+  color: #fca5a5;
+}
+
+.menu-btn.compact.danger:hover {
+  background: rgba(239, 68, 68, 0.24);
 }
 
 .menu-sep {

@@ -8,8 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{
-    is_hard_protected_vault_path, is_protected_system_path, is_public_download_url,
-    normalize_path_lower, url_encode_query,
+    is_destructive_command_with_access, is_hard_protected_vault_path, is_protected_system_path,
+    is_public_download_url, normalize_path_lower, url_encode_query, validate_browser_url,
 };
 
 fn http_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
@@ -880,8 +880,30 @@ public class OrionVol {
             run_ps("Clear-RecycleBin -Force -ErrorAction SilentlyContinue", &[])?;
             Ok("Recycle Bin berhasil dikosongkan.".to_string())
         }
+        "flush_dns" => {
+            let out = run_ps("ipconfig /flushdns", &[])?;
+            Ok(if out.is_empty() {
+                "Cache DNS Windows berhasil dibersihkan.".to_string()
+            } else {
+                out.chars().take(320).collect()
+            })
+        }
+        "clear_temp_files" => {
+            let out = run_ps(
+                "$cut=(Get-Date).AddHours(-24); $items=Get-ChildItem $env:TEMP -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt $cut }; $freed=0; $cnt=0; foreach($f in $items){ try { $sz=$f.Length; Remove-Item $f.FullName -Force -ErrorAction Stop; $freed+=$sz; $cnt++ } catch {} }; Write-Output (\"Dibebaskan \" + [math]::Round($freed/1MB,2) + \" MB (\" + $cnt + \" file temp lama >24j dihapus).\")",
+                &[],
+            )?;
+            Ok(out)
+        }
+        "toggle_dark_mode" => {
+            let out = run_ps(
+                "$p='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize'; $cur=(Get-ItemProperty $p -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme; $next=if($cur -eq 0){1}else{0}; Set-ItemProperty $p -Name AppsUseLightTheme -Value $next; Set-ItemProperty $p -Name SystemUsesLightTheme -Value $next; if($next -eq 0){'Mode Gelap (Dark Mode) Windows diaktifkan.'}else{'Mode Terang (Light Mode) Windows diaktifkan.'}",
+                &[],
+            )?;
+            Ok(out)
+        }
         other => Err(format!(
-            "Operasi system_control '{other}' tidak dikenal (gunakan: set_brightness, set_volume, battery_status, wifi_status, lock_screen, open_settings, list_processes, empty_recycle_bin)."
+            "Operasi system_control '{other}' tidak dikenal (gunakan: set_brightness, set_volume, battery_status, wifi_status, lock_screen, open_settings, list_processes, flush_dns, clear_temp_files, toggle_dark_mode, empty_recycle_bin)."
         )),
     }
 }
@@ -1335,6 +1357,241 @@ try {
     Ok(String::from_utf8_lossy(slice).to_string())
 }
 
+/// Real REST/HTTP API client (GET/POST/PUT/PATCH/DELETE).
+/// Allows public `https://` APIs and loopback `localhost`/`127.0.0.1` dev servers while blocking
+/// cloud metadata (`169.254.*`) and private LAN SSRF (`10.*`, `192.168.*`, `172.16-31.*`).
+pub fn http_request_live(
+    method: &str,
+    url: &str,
+    headers: Option<&serde_json::Value>,
+    body: Option<&str>,
+) -> Result<String, String> {
+    let validated = validate_browser_url(url)?;
+    let parsed = reqwest::Url::parse(&validated).map_err(|_| "URL HTTP tidak valid.".to_string())?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "URL tidak memiliki host.".to_string())?
+        .to_ascii_lowercase();
+    let is_loopback = matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]");
+    if !is_loopback {
+        // Enforce strict public HTTPS + anti-SSRF for all non-loopback endpoints.
+        if parsed.scheme() != "https" {
+            return Err("Endpoint remote http_request wajib memakai https:// (http:// hanya untuk localhost).".to_string());
+        }
+        is_public_download_url(&validated)?;
+    }
+
+    let req_method = match method.trim().to_ascii_uppercase().as_str() {
+        "GET" | "" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "PATCH" => reqwest::Method::PATCH,
+        "DELETE" => reqwest::Method::DELETE,
+        "HEAD" => reqwest::Method::HEAD,
+        other => return Err(format!("Metode HTTP '{other}' tidak didukung.")),
+    };
+
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(20))
+        .user_agent("OrionOMEGA/4.0")
+        .build()
+        .map_err(|e| format!("Gagal membuat HTTP client: {e}"))?;
+
+    let mut req_builder = client.request(req_method.clone(), &validated);
+    if let Some(hdr_map) = headers.and_then(|v| v.as_object()) {
+        for (k, v) in hdr_map {
+            if let Some(val_str) = v.as_str() {
+                req_builder = req_builder.header(k.as_str(), val_str);
+            }
+        }
+    }
+    if let Some(b) = body {
+        if !b.is_empty() {
+            if headers
+                .and_then(|v| v.as_object())
+                .map(|m| !m.keys().any(|k| k.eq_ignore_ascii_case("content-type")))
+                .unwrap_or(true)
+                && (b.trim_start().starts_with('{') || b.trim_start().starts_with('['))
+            {
+                req_builder = req_builder.header("Content-Type", "application/json");
+            }
+            req_builder = req_builder.body(b.to_string());
+        }
+    }
+
+    let resp = req_builder
+        .send()
+        .map_err(|e| format!("HTTP {req_method} '{validated}' gagal: {e}"))?;
+    let status = resp.status();
+    let raw = resp
+        .bytes()
+        .map_err(|e| format!("Gagal membaca body respons HTTP: {e}"))?;
+    let capped = if raw.len() > 8_192 { &raw[..8_192] } else { &raw[..] };
+    let text = String::from_utf8_lossy(capped);
+    Ok(format!(
+        "HTTP {} ({} byte):\n{}",
+        status.as_u16(),
+        raw.len(),
+        text.trim()
+    ))
+}
+
+/// Runs a real multi-line script in Python, Node.js, or PowerShell via a clean temp file
+/// (zero command-line quoting/escaping bugs), with 45-second timeout and automatic cleanup.
+pub fn run_script_os(
+    language: &str,
+    code: &str,
+    cwd: Option<&str>,
+    full_access_mode: bool,
+) -> Result<String, String> {
+    let trimmed = code.trim();
+    if trimmed.is_empty() {
+        return Err("Isi skrip kosong.".to_string());
+    }
+    if is_destructive_command_with_access(trimmed, full_access_mode) {
+        return Err("Skrip mengandung perintah destruktif yang diblokir demi keamanan.".to_string());
+    }
+
+    let lang = language.trim().to_ascii_lowercase();
+    let ext = match lang.as_str() {
+        "python" | "py" => "py",
+        "javascript" | "js" | "node" | "nodejs" => "mjs",
+        "powershell" | "ps1" | "pwsh" => "ps1",
+        other => {
+            return Err(format!(
+                "Bahasa skrip '{other}' tidak didukung (gunakan: python, node, powershell)."
+            ));
+        }
+    };
+
+    let tmp_file = std::env::temp_dir().join(format!(
+        "orion_script_{}_{}.{ext}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    fs::write(&tmp_file, trimmed).map_err(|e| format!("Gagal menulis file skrip sementara: {e}"))?;
+
+    let mut candidates: Vec<(&str, Vec<String>)> = Vec::new();
+    let path_str = tmp_file.to_string_lossy().to_string();
+    match ext {
+        "py" => {
+            candidates.push(("python", vec![path_str.clone()]));
+            candidates.push(("py", vec!["-3".to_string(), path_str.clone()]));
+            candidates.push(("python3", vec![path_str.clone()]));
+        }
+        "mjs" => {
+            candidates.push(("node", vec![path_str.clone()]));
+        }
+        _ => {
+            let mut args = vec![
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+            ];
+            if full_access_mode {
+                args.push("-ExecutionPolicy".to_string());
+                args.push("Bypass".to_string());
+            }
+            args.push("-File".to_string());
+            args.push(path_str.clone());
+            candidates.push(("powershell", args));
+        }
+    }
+
+    let mut spawned = None;
+    let mut last_spawn_err = String::new();
+    for (bin, args) in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .args(&args);
+        if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.current_dir(dir);
+        }
+        match cmd.spawn() {
+            Ok(ch) => {
+                spawned = Some(ch);
+                break;
+            }
+            Err(e) => last_spawn_err = format!("{bin}: {e}"),
+        }
+    }
+
+    let Some(mut child) = spawned else {
+        let _ = fs::remove_file(&tmp_file);
+        return Err(format!(
+            "Runtime '{lang}' tidak ditemukan di sistem ({last_spawn_err})."
+        ));
+    };
+
+    let stdout_handle = child.stdout.take().map(|mut so| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut so, &mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut se| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut se, &mut buf);
+            String::from_utf8_lossy(&buf).into_owned()
+        })
+    });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&tmp_file);
+                    return Err("Skrip melebihi batas waktu 45 detik dan dihentikan otomatis.".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = fs::remove_file(&tmp_file);
+                return Err(format!("Error menunggu skrip: {e}"));
+            }
+        }
+    };
+
+    let _ = fs::remove_file(&tmp_file);
+    let stdout = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let combined = if stderr.trim().is_empty() {
+        stdout.trim().to_string()
+    } else if stdout.trim().is_empty() {
+        stderr.trim().to_string()
+    } else {
+        format!("{}\n{}", stdout.trim(), stderr.trim())
+    };
+    let clipped: String = combined.chars().take(4000).collect();
+    if status.success() {
+        Ok(if clipped.is_empty() {
+            format!("Skrip {lang} selesai tanpa output.")
+        } else {
+            clipped
+        })
+    } else {
+        Err(if clipped.is_empty() {
+            format!("Skrip {lang} gagal (exit {:?}).", status.code())
+        } else {
+            clipped
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1392,6 +1649,15 @@ mod tests {
         let grep_out = search_in_files_os(&dir.to_string_lossy(), "jarvis_ready", Some("rs"), false).unwrap();
         assert!(grep_out.contains("demo.rs:2"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runs_real_node_or_ps_script_and_guards_http_ssrf() {
+        assert!(http_request_live("GET", "http://169.254.169.254/latest", None, None).is_err());
+        assert!(http_request_live("GET", "http://example.com/api", None, None).is_err());
+        assert!(run_script_os("powershell", "format C: /fs:ntfs", None, true).is_err());
+        let ps_out = run_script_os("powershell", "Write-Output (21 * 2)", None, false).unwrap();
+        assert_eq!(ps_out.trim(), "42");
     }
 
     #[test]
