@@ -152,8 +152,17 @@ export interface CursorAgent {
 
 export interface LiveTelemetrySnapshot {
   cpu_pct: number;
+  cpu_brand: string;
+  cpu_cores: number;
   ram_used_gb: number;
+  ram_free_gb: number;
   ram_total_gb: number;
+  ram_used_pct: number;
+  gpu_name?: string | null;
+  disk_free_gb: number;
+  disk_total_gb: number;
+  battery_pct?: number | null;
+  battery_charging: boolean;
   active_provider_id: string;
   active_provider_label: string;
   active_model: string;
@@ -161,7 +170,51 @@ export interface LiveTelemetrySnapshot {
   memory_count: number;
   scheduled_count: number;
   tool_count: number;
-  jarvis_active: boolean;
+  omega_active: boolean;
+  voice_mode: VoiceMode;
+  voice_listening_enabled: boolean;
+  auto_privacy_protect: boolean;
+}
+
+export interface NowPlayingSnapshot {
+  has_session: boolean;
+  playing: boolean;
+  title: string;
+  artist: string;
+  album: string;
+  source: string;
+  position_secs: number;
+  duration_secs: number;
+}
+
+export interface LyricsResult {
+  found: boolean;
+  track_name: string;
+  artist_name: string;
+  synced_lyrics?: string | null;
+  plain_lyrics?: string | null;
+  source: string;
+}
+
+export interface WeatherDayForecast {
+  date: string;
+  condition: string;
+  weather_code: number;
+  temp_min_c: number;
+  temp_max_c: number;
+  rain_prob_pct: number;
+}
+
+export interface WeatherSnapshot {
+  city: string;
+  country: string;
+  temp_c: number;
+  feels_like_c: number;
+  humidity: number;
+  wind_kmh: number;
+  condition: string;
+  weather_code: number;
+  days: WeatherDayForecast[];
 }
 
 export interface SystemSpecsSnapshot {
@@ -374,8 +427,22 @@ export const orionIpc = {
   toggleAiCursor: () => invoke<AppStateSnapshot>("toggle_ai_cursor"),
   toggleOsAgent: () => invoke<AppStateSnapshot>("toggle_os_agent"),
   setAgentMode: (mode: AgentMode) => invoke<AppStateSnapshot>("set_agent_mode", { mode }),
-  setJarvisMode: (enabled: boolean) => invoke<AppStateSnapshot>("set_jarvis_mode", { enabled }),
+  setOmegaMode: (enabled: boolean) => invoke<AppStateSnapshot>("set_omega_mode", { enabled }),
   emergencyStopAll: () => invoke<AppStateSnapshot>("emergency_stop_all"),
+  getNowPlaying: () => invoke<NowPlayingSnapshot>("get_now_playing"),
+  getSongLyrics: (artist?: string | null, title?: string | null) =>
+    invoke<LyricsResult>("get_song_lyrics", {
+      artist: artist ?? null,
+      title: title ?? null,
+    }),
+  getWeatherWidget: (city?: string | null) =>
+    invoke<WeatherSnapshot>("get_weather_widget", { city: city ?? null }),
+  triggerMediaControl: (command: string) =>
+    invoke<string>("trigger_media_control", { command }),
+  runQuickSystemOp: (op: string, value?: string | null) =>
+    invoke<string>("run_quick_system_op", { op, value: value ?? null }),
+  setVoiceModeQuick: (mode: VoiceMode, enabled: boolean) =>
+    invoke<AppStateSnapshot>("set_voice_mode_quick", { mode, enabled }),
   executeAgentAction: (action: Record<string, unknown>) =>
     invoke<AgentActionResultEvent>("execute_agent_action", { action }),
   listActionLogs: (query?: string, limit?: number) =>

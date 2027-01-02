@@ -1210,12 +1210,12 @@ export function PillApp() {
                 <button
                   type="button"
                   onClick={() => {
-                    const isJarvis =
+                    const isOmega =
                       appState?.agent_mode === "takeover" &&
                       Boolean(appState?.full_access_mode) &&
                       !appState?.confirm_dangerous_actions;
                     void orionIpc
-                      .setJarvisMode(!isJarvis)
+                      .setOmegaMode(!isOmega)
                       .then((s) => {
                         setAppState(s);
                         void orionIpc.getLiveTelemetry().then((t) => setTelemetry(t)).catch(() => {});
@@ -1226,7 +1226,7 @@ export function PillApp() {
                     appState?.agent_mode === "takeover" &&
                     appState?.full_access_mode &&
                     !appState?.confirm_dangerous_actions
-                      ? "orion-jarvis-active"
+                      ? "orion-omega-active"
                       : ""
                   }`}
                   style={
@@ -1240,9 +1240,9 @@ export function PillApp() {
                           color: "var(--ui-warn-text)",
                         }
                   }
-                  title="J.A.R.V.I.S. Overdrive (1-Klik): 37 Tool Penuh + Swarm 10 Agen Otonom + 18 Putaran (anti-brick & Ctrl+Alt+O tetap aktif)"
+                  title="ORION OMEGA (1-Klik): 39 Tool Penuh + Swarm 10 Agen Otonom + 18 Putaran (anti-brick & Ctrl+Alt+O tetap aktif)"
                 >
-                  JARVIS
+                  OMEGA
                 </button>
               </div>
               <button
@@ -1281,7 +1281,7 @@ export function PillApp() {
                     background: "var(--ui-input)",
                     borderColor: "var(--ui-border)",
                   }}
-                  title={`CPU ${telemetry.cpu_pct}% · RAM ${telemetry.ram_used_gb}/${telemetry.ram_total_gb} GB · ${telemetry.tool_count} tools · ${telemetry.memory_count} memori`}
+                  title={`CPU ${telemetry.cpu_pct}% · RAM ${telemetry.ram_used_gb}/${telemetry.ram_total_gb} GB (Sisa ${telemetry.ram_free_gb} GB) · ${telemetry.tool_count} tools · ${telemetry.memory_count} memori`}
                 >
                   {Math.round(telemetry.cpu_pct)}% · {telemetry.ram_used_gb.toFixed(1)}G
                 </span>

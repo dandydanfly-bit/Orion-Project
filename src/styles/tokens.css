@@ -10,7 +10,7 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Core Surfaces (Architectural Deep Carbon — Orion v4.0 OMEGA) */
+  /* Core Surfaces (Architectural Deep Carbon — Orion v5.0 OMEGA) */
   --ui-bg: #090a0d;
   --ui-bg-solid: #090a0d;
   --ui-sidebar: #0e1015;
@@ -335,7 +335,7 @@ textarea:not(.orion-pill-input):focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.orion-jarvis-active {
+.orion-omega-active {
   background: linear-gradient(135deg, #f59e0b 0%, #fbbf24 100%);
   border-color: rgba(251, 191, 36, 0.85);
   color: #090a0d;

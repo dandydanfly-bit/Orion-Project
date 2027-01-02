@@ -5,7 +5,10 @@
 
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use super::{
     is_destructive_command_with_access, is_hard_protected_vault_path, is_protected_system_path,
@@ -1592,6 +1595,448 @@ pub fn run_script_os(
     }
 }
 
+/// Real-time Windows media playback session (Spotify, Chrome/YouTube, Edge, Apple Music, VLC).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct NowPlayingSnapshot {
+    pub has_session: bool,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub source: String,
+    pub position_secs: u64,
+    pub duration_secs: u64,
+}
+
+/// Live synced/plain lyrics returned by LRCLIB (zero API key, connects with Spotify & any active track).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LyricsResult {
+    pub found: bool,
+    pub track_name: String,
+    pub artist_name: String,
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeatherDayForecast {
+    pub date: String,
+    pub condition: String,
+    pub weather_code: i64,
+    pub temp_min_c: f64,
+    pub temp_max_c: f64,
+    pub rain_prob_pct: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WeatherSnapshot {
+    pub city: String,
+    pub country: String,
+    pub temp_c: f64,
+    pub feels_like_c: f64,
+    pub humidity: i64,
+    pub wind_kmh: f64,
+    pub condition: String,
+    pub weather_code: i64,
+    pub days: Vec<WeatherDayForecast>,
+}
+
+static WEATHER_CACHE: LazyLock<Mutex<Option<(String, Instant, WeatherSnapshot)>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+type BatteryCacheEntry = (Instant, Option<u8>, bool);
+
+static BATTERY_CACHE: LazyLock<Mutex<Option<BatteryCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(None));
+
+/// Reads real-time Windows media session via WinRT GSMTC (`Spotify`, `Chrome`, `Edge`, `Apple Music`, `VLC`)
+/// with Spotify desktop window title fallback (`Artist - Title`).
+#[cfg(target_os = "windows")]
+pub fn get_now_playing_os() -> NowPlayingSnapshot {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let script = r#"
+$ErrorActionPreference = 'SilentlyContinue'
+try {
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(1800) | Out-Null
+    $netTask.Result
+  }
+  [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime] | Out-Null
+  $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+  $sess = $null
+  if ($mgr) {
+    $all = $mgr.GetSessions()
+    foreach ($s in $all) {
+      if ($s.SourceAppUserModelId -match 'Spotify' -and $s.GetPlaybackInfo().PlaybackStatus.ToString() -eq 'Playing') { $sess = $s; break }
+    }
+    if (-not $sess) { $sess = $mgr.GetCurrentSession() }
+  }
+  if ($sess) {
+    $props = Await ($sess.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+    $pb = $sess.GetPlaybackInfo()
+    $tl = $sess.GetTimelineProperties()
+    $src = $sess.SourceAppUserModelId
+    if ($src -match 'Spotify') { $src = 'Spotify' }
+    elseif ($src -match 'Chrome') { $src = 'Chrome' }
+    elseif ($src -match 'Edge|msedge') { $src = 'Edge' }
+    elseif ($src -match 'AppleMusic') { $src = 'Apple Music' }
+    [PSCustomObject]@{
+      has_session = $true
+      playing = ($pb.PlaybackStatus.ToString() -eq 'Playing')
+      title = [string]$props.Title
+      artist = [string]$props.Artist
+      album = [string]$props.AlbumTitle
+      source = [string]$src
+      position_secs = [int][Math]::Max(0, $tl.Position.TotalSeconds)
+      duration_secs = [int][Math]::Max(0, $tl.EndTime.TotalSeconds)
+    } | ConvertTo-Json -Compress
+    exit 0
+  }
+} catch {}
+$sp = Get-Process -Name 'Spotify' | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle -notmatch '^Spotify' } | Select-Object -First 1
+if ($sp) {
+  $parts = $sp.MainWindowTitle -split ' - ', 2
+  $art = if ($parts.Count -eq 2) { $parts[0].Trim() } else { '' }
+  $tit = if ($parts.Count -eq 2) { $parts[1].Trim() } else { $sp.MainWindowTitle.Trim() }
+  [PSCustomObject]@{
+    has_session = $true
+    playing = $true
+    title = $tit
+    artist = $art
+    album = ''
+    source = 'Spotify'
+    position_secs = 0
+    duration_secs = 0
+  } | ConvertTo-Json -Compress
+} else {
+  '{"has_session":false,"playing":false,"title":"","artist":"","album":"","source":"","position_secs":0,"duration_secs":0}'
+}
+"#;
+
+    let out = std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output();
+
+    let Ok(output) = out else {
+        return NowPlayingSnapshot::default();
+    };
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    serde_json::from_str::<NowPlayingSnapshot>(&text).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_now_playing_os() -> NowPlayingSnapshot {
+    NowPlayingSnapshot::default()
+}
+
+/// Fetches real synchronized (`.lrc`) & plain lyrics via LRCLIB public API (zero API key).
+pub fn fetch_lyrics_live(artist: &str, title: &str) -> Result<LyricsResult, String> {
+    let clean_title = title.trim();
+    let clean_artist = artist.trim();
+    if clean_title.is_empty() && clean_artist.is_empty() {
+        return Err("Judul lagu kosong.".to_string());
+    }
+    let client = http_client(12)?;
+
+    // 1) Exact match endpoint first when both artist & title are available.
+    if !clean_artist.is_empty() && !clean_title.is_empty() {
+        let primary_artist = clean_artist
+            .split([',', '&'])
+            .next()
+            .unwrap_or(clean_artist)
+            .trim();
+        let exact_url = format!(
+            "https://lrclib.net/api/get?artist_name={}&track_name={}",
+            url_encode_query(primary_artist),
+            url_encode_query(clean_title)
+        );
+        if let Ok(resp) = client.get(&exact_url).send() {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>() {
+                    let synced = val
+                        .get("syncedLyrics")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                    let plain = val
+                        .get("plainLyrics")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                    if synced.is_some() || plain.is_some() {
+                        return Ok(LyricsResult {
+                            found: true,
+                            track_name: val
+                                .get("trackName")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(clean_title)
+                                .to_string(),
+                            artist_name: val
+                                .get("artistName")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(clean_artist)
+                                .to_string(),
+                            synced_lyrics: synced,
+                            plain_lyrics: plain,
+                            source: "LRCLIB (Synced)".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Flexible search fallback (handles feat., live versions, YouTube/Spotify extra tags).
+    let primary_artist = clean_artist
+        .split([',', '&'])
+        .next()
+        .unwrap_or(clean_artist)
+        .trim();
+    let stripped_title = clean_title
+        .split(['(', '[', '|'])
+        .next()
+        .unwrap_or(clean_title)
+        .trim();
+    let queries = [
+        format!("{primary_artist} {stripped_title}").trim().to_string(),
+        stripped_title.to_string(),
+    ];
+
+    for q in queries {
+        if q.is_empty() {
+            continue;
+        }
+        let search_url = format!(
+            "https://lrclib.net/api/search?q={}",
+            url_encode_query(&q)
+        );
+        let Ok(resp) = client.get(&search_url).send() else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(arr) = resp.json::<Vec<serde_json::Value>>() else {
+            continue;
+        };
+        // Prefer an entry with syncedLyrics first, otherwise plainLyrics.
+        let picked = arr
+            .iter()
+            .find(|item| {
+                item.get("syncedLyrics")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+            })
+            .or_else(|| {
+                arr.iter().find(|item| {
+                    item.get("plainLyrics")
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false)
+                })
+            });
+        if let Some(val) = picked {
+            let synced = val
+                .get("syncedLyrics")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let plain = val
+                .get("plainLyrics")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            return Ok(LyricsResult {
+                found: true,
+                track_name: val
+                    .get("trackName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(clean_title)
+                    .to_string(),
+                artist_name: val
+                    .get("artistName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(clean_artist)
+                    .to_string(),
+                synced_lyrics: synced,
+                plain_lyrics: plain,
+                source: "LRCLIB".to_string(),
+            });
+        }
+    }
+
+    Ok(LyricsResult {
+        found: false,
+        track_name: clean_title.to_string(),
+        artist_name: clean_artist.to_string(),
+        synced_lyrics: None,
+        plain_lyrics: None,
+        source: "LRCLIB".to_string(),
+    })
+}
+
+/// Returns structured live weather + 3-day forecast (auto-geo via `ipwho.is` when `city` is empty,
+/// Open-Meteo real weather data, 10-minute RAM cache for instant Notch responsiveness).
+pub fn get_structured_weather_live(city: Option<&str>) -> Result<WeatherSnapshot, String> {
+    let key = city.unwrap_or("").trim().to_ascii_lowercase();
+    if let Ok(guard) = WEATHER_CACHE.lock() {
+        if let Some((cached_key, ts, snap)) = guard.as_ref() {
+            if cached_key == &key && ts.elapsed() < Duration::from_secs(600) {
+                return Ok(snap.clone());
+            }
+        }
+    }
+
+    let client = http_client(12)?;
+    let (name, country, lat, lon) = if !key.is_empty() {
+        let geo_url = format!(
+            "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=id&format=json",
+            url_encode_query(city.unwrap_or("").trim())
+        );
+        let geo: serde_json::Value = client
+            .get(&geo_url)
+            .send()
+            .map_err(|e| format!("Gagal mencari lokasi: {e}"))?
+            .json()
+            .map_err(|e| format!("Respon geocoding tidak valid: {e}"))?;
+        let first = geo
+            .pointer("/results/0")
+            .ok_or_else(|| format!("Kota '{}' tidak ditemukan.", city.unwrap_or("")))?;
+        (
+            first.get("name").and_then(|v| v.as_str()).unwrap_or("Jakarta").to_string(),
+            first.get("country").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            first.get("latitude").and_then(|v| v.as_f64()).unwrap_or(-6.2088),
+            first.get("longitude").and_then(|v| v.as_f64()).unwrap_or(106.8456),
+        )
+    } else {
+        // Auto-detect city & coordinates via ipwho.is, fallback to Jakarta if blocked.
+        let auto = client
+            .get("https://ipwho.is/")
+            .send()
+            .ok()
+            .and_then(|r| r.json::<serde_json::Value>().ok());
+        if let Some(j) = auto {
+            let c = j.get("city").and_then(|v| v.as_str()).unwrap_or("Jakarta").to_string();
+            let co = j.get("country").and_then(|v| v.as_str()).unwrap_or("Indonesia").to_string();
+            let la = j.get("latitude").and_then(|v| v.as_f64()).unwrap_or(-6.2088);
+            let lo = j.get("longitude").and_then(|v| v.as_f64()).unwrap_or(106.8456);
+            (c, co, la, lo)
+        } else {
+            ("Jakarta".to_string(), "Indonesia".to_string(), -6.2088, 106.8456)
+        }
+    };
+
+    let wx_url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=4"
+    );
+    let wx: serde_json::Value = client
+        .get(&wx_url)
+        .send()
+        .map_err(|e| format!("Gagal mengambil cuaca: {e}"))?
+        .json()
+        .map_err(|e| format!("Respon cuaca tidak valid: {e}"))?;
+
+    let temp_c = wx.pointer("/current/temperature_2m").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let feels_like_c = wx.pointer("/current/apparent_temperature").and_then(|v| v.as_f64()).unwrap_or(temp_c);
+    let humidity = wx.pointer("/current/relative_humidity_2m").and_then(|v| v.as_i64()).unwrap_or(0);
+    let wind_kmh = wx.pointer("/current/wind_speed_10m").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let weather_code = wx.pointer("/current/weather_code").and_then(|v| v.as_i64()).unwrap_or(-1);
+
+    let mut days = Vec::new();
+    if let (Some(dates), Some(tmax), Some(tmin), Some(codes), Some(probs)) = (
+        wx.pointer("/daily/time").and_then(|v| v.as_array()),
+        wx.pointer("/daily/temperature_2m_max").and_then(|v| v.as_array()),
+        wx.pointer("/daily/temperature_2m_min").and_then(|v| v.as_array()),
+        wx.pointer("/daily/weather_code").and_then(|v| v.as_array()),
+        wx.pointer("/daily/precipitation_probability_max").and_then(|v| v.as_array()),
+    ) {
+        for (i, d_val) in dates.iter().enumerate().take(4) {
+            let c = codes.get(i).and_then(|v| v.as_i64()).unwrap_or(-1);
+            days.push(WeatherDayForecast {
+                date: d_val.as_str().unwrap_or("").to_string(),
+                condition: wmo_code_to_id(c).to_string(),
+                weather_code: c,
+                temp_min_c: tmin.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                temp_max_c: tmax.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                rain_prob_pct: probs.get(i).and_then(|v| v.as_i64()).unwrap_or(0),
+            });
+        }
+    }
+
+    let snap = WeatherSnapshot {
+        city: name,
+        country,
+        temp_c,
+        feels_like_c,
+        humidity,
+        wind_kmh,
+        condition: wmo_code_to_id(weather_code).to_string(),
+        weather_code,
+        days,
+    };
+
+    if let Ok(mut guard) = WEATHER_CACHE.lock() {
+        *guard = Some((key, Instant::now(), snap.clone()));
+    }
+    Ok(snap)
+}
+
+/// Fast cached Windows battery probe (refreshed every 30s so telemetry stays instant).
+#[cfg(target_os = "windows")]
+pub fn get_battery_cached_os() -> (Option<u8>, bool) {
+    if let Ok(guard) = BATTERY_CACHE.lock() {
+        if let Some((ts, pct, chg)) = *guard {
+            if ts.elapsed() < Duration::from_secs(30) {
+                return (pct, chg);
+            }
+        }
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$b=Get-CimInstance Win32_Battery | Select-Object -First 1; if($b){Write-Output \"$($b.EstimatedChargeRemaining)|$(if($b.BatteryStatus -eq 2){1}else{0})\"}",
+        ])
+        .output();
+    let result = if let Ok(o) = out {
+        let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        let mut parts = s.split('|');
+        let pct = parts.next().and_then(|v| v.parse::<u8>().ok());
+        let chg = parts.next().map(|v| v == "1").unwrap_or(false);
+        (pct, chg)
+    } else {
+        (None, false)
+    };
+    if let Ok(mut guard) = BATTERY_CACHE.lock() {
+        *guard = Some((Instant::now(), result.0, result.1));
+    }
+    result
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn get_battery_cached_os() -> (Option<u8>, bool) {
+    (None, false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1634,19 +2079,19 @@ mod tests {
         assert!(kill_process_os("explorer.exe").is_err());
         assert!(kill_process_os("orion.exe").is_err());
 
-        let dir = std::env::temp_dir().join(format!("orion_jarvis_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("orion_omega_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let f = dir.join("demo.rs");
         fs::write(&f, "fn hello() {\n    println!(\"old_value\");\n}\n").unwrap();
 
         let f_str = f.to_string_lossy().to_string();
-        let patch_out = patch_file_os(&f_str, "old_value", "jarvis_ready", false).unwrap();
+        let patch_out = patch_file_os(&f_str, "old_value", "omega_ready", false).unwrap();
         assert!(patch_out.contains("Berhasil mem-patch"));
         let after = fs::read_to_string(&f).unwrap();
-        assert!(after.contains("jarvis_ready") && !after.contains("old_value"));
+        assert!(after.contains("omega_ready") && !after.contains("old_value"));
 
-        let grep_out = search_in_files_os(&dir.to_string_lossy(), "jarvis_ready", Some("rs"), false).unwrap();
+        let grep_out = search_in_files_os(&dir.to_string_lossy(), "omega_ready", Some("rs"), false).unwrap();
         assert!(grep_out.contains("demo.rs:2"));
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,78 +1,296 @@
 <!doctype html>
-<html lang="en">
+<html lang="id">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Orion Status</title>
+    <title>Orion Notch</title>
     <link rel="stylesheet" href="./status-dot.css" />
   </head>
   <body>
-    <div id="shell" class="dot-shell">
+    <div id="shell" class="notch-shell">
+      <!-- COLLAPSED iPhone 13 Dynamic Notch (Flush to top bezel y = 0) -->
       <button
-        id="dot-btn"
-        class="dot-capsule"
+        id="notch-bar"
+        class="notch-bar"
         type="button"
-        title="Orion — Standby"
-        aria-label="Orion status indicator"
+        title="Orion v5.0 OMEGA — Klik untuk membuka Dynamic Notch HUD"
+        aria-label="Orion Dynamic Notch"
         aria-expanded="false"
       >
-        <span id="dot-core" class="dot-core standby"></span>
+        <span class="notch-ear-speaker" aria-hidden="true"></span>
+        <span class="bar-left">
+          <span id="dot-core" class="dot-core standby"></span>
+          <span id="bar-clock" class="bar-clock">00:00:00</span>
+        </span>
+        <span class="bar-sep" aria-hidden="true"></span>
+        <span id="bar-mid" class="bar-mid">
+          <span id="bar-eq" class="eq hidden" aria-hidden="true">
+            <i></i><i></i><i></i>
+          </span>
+          <span id="bar-ticker" class="bar-ticker">CPU --% · RAM --G</span>
+        </span>
+        <span id="bar-weather" class="bar-weather">--°</span>
       </button>
 
-      <div id="menu" class="quick-menu hidden" role="menu">
-        <div class="menu-header">
-          <span id="menu-dot" class="mini-dot standby"></span>
-          <span id="menu-status" class="menu-status-text">Standby</span>
-          <span id="menu-telemetry" class="telemetry-badge">--%</span>
+      <!-- EXPANDED Dynamic Notch Command Deck (448 x 528) -->
+      <section id="deck" class="notch-deck hidden" role="dialog" aria-label="Orion Dynamic Notch HUD">
+        <div class="deck-speaker" aria-hidden="true"></div>
+
+        <!-- Hero Header: Live Clock + Full Date + Weather Pill + Collapse -->
+        <header class="deck-header">
+          <div class="clock-block">
+            <div class="clock-row">
+              <span id="deck-clock" class="deck-clock">00:00:00</span>
+              <span id="deck-status-pill" class="status-pill">
+                <span id="menu-dot" class="mini-dot standby"></span>
+                <span id="menu-status">Standby</span>
+              </span>
+            </div>
+            <div id="deck-date" class="deck-date">Memuat tanggal…</div>
+          </div>
+
+          <div class="header-right">
+            <button
+              id="btn-header-weather"
+              class="weather-chip"
+              type="button"
+              title="Lihat ramalan cuaca lengkap"
+            >
+              <span id="hdr-wx-temp" class="wx-temp">--°C</span>
+              <span id="hdr-wx-meta" class="wx-meta">Memuat…</span>
+            </button>
+            <button
+              id="btn-collapse"
+              class="collapse-btn"
+              type="button"
+              title="Tutup Notch (Esc)"
+              aria-label="Tutup Notch"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="18 15 12 9 6 15" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- 3-Segment Navigation -->
+        <nav class="notch-tabs" role="tablist" aria-label="Panel Orion Notch">
+          <button class="tab-btn active" data-tab="cockpit" role="tab" aria-selected="true" type="button">
+            Cockpit
+          </button>
+          <button class="tab-btn" data-tab="music" role="tab" aria-selected="false" type="button">
+            <span>Musik &amp; Lirik</span>
+            <span id="tab-music-dot" class="live-dot hidden"></span>
+          </button>
+          <button class="tab-btn" data-tab="weather" role="tab" aria-selected="false" type="button">
+            Cuaca &amp; Ops
+          </button>
+        </nav>
+
+        <!-- TAB 1: COCKPIT (Telemetry + Mini Media + Expert Controls + Snooze) -->
+        <div id="panel-cockpit" class="tab-panel">
+          <div class="hw-grid">
+            <div class="hw-tile">
+              <div class="hw-top">
+                <span class="hw-label">CPU</span>
+                <span id="val-cpu" class="hw-val">--%</span>
+              </div>
+              <div class="meter"><div id="bar-cpu" class="meter-fill" style="width: 0%"></div></div>
+              <div id="sub-cpu" class="hw-sub">Memindai CPU…</div>
+            </div>
+
+            <div class="hw-tile">
+              <div class="hw-top">
+                <span class="hw-label">RAM</span>
+                <span id="val-ram-pct" class="hw-val">--%</span>
+              </div>
+              <div class="meter"><div id="bar-ram" class="meter-fill" style="width: 0%"></div></div>
+              <div id="sub-ram" class="hw-sub">Terpakai -- / -- GB · Sisa -- GB</div>
+            </div>
+
+            <div class="hw-tile">
+              <div class="hw-top">
+                <span class="hw-label">GPU</span>
+                <span id="val-provider" class="hw-pill">orion</span>
+              </div>
+              <div id="val-gpu" class="hw-val-sm">Mendeteksi GPU…</div>
+              <div id="sub-tools" class="hw-sub">39 tool · -- memori</div>
+            </div>
+
+            <div class="hw-tile">
+              <div class="hw-top">
+                <span class="hw-label">DISK &amp; DAYA</span>
+                <span id="val-batt" class="hw-val-sm">AC</span>
+              </div>
+              <div id="val-disk" class="hw-val-sm">-- / -- GB</div>
+              <div id="sub-disk" class="hw-sub">Ruang tersisa</div>
+            </div>
+          </div>
+
+          <!-- Compact Now Playing Strip -->
+          <div id="mini-media" class="mini-media">
+            <div class="mini-media-info">
+              <span id="mini-src" class="src-badge">MEDIA</span>
+              <div class="mini-titles">
+                <div id="mini-title" class="mini-title">Tidak ada musik aktif</div>
+                <div id="mini-artist" class="mini-artist">Putar Spotify / YouTube Music untuk lirik live</div>
+              </div>
+            </div>
+            <div class="mini-controls">
+              <button class="mc-btn" data-media="prev" type="button" title="Lagu sebelumnya" aria-label="Sebelumnya">⏮</button>
+              <button id="mini-play-btn" class="mc-btn play" data-media="play_pause" type="button" title="Play / Pause" aria-label="Play atau Pause">⏯</button>
+              <button class="mc-btn" data-media="next" type="button" title="Lagu berikutnya" aria-label="Berikutnya">⏭</button>
+              <button id="btn-jump-lyrics" class="mc-lyrics" type="button" title="Buka lirik tersinkronisasi">Lirik</button>
+            </div>
+          </div>
+
+          <!-- 2x3 Expert Control Grid -->
+          <div class="ctrl-grid">
+            <button id="btn-open-pill" class="ctrl-btn primary" type="button">
+              <span class="ctrl-title">Command Center</span>
+              <span id="kbd-shortcut" class="ctrl-chip">2×Ctrl</span>
+            </button>
+
+            <button id="btn-toggle-omega" class="ctrl-btn omega" type="button">
+              <span class="ctrl-title">ORION OMEGA</span>
+              <span id="pill-omega" class="ctrl-chip off">OFF</span>
+            </button>
+
+            <button id="btn-toggle-privacy" class="ctrl-btn" type="button">
+              <span class="ctrl-title">Auto-Privacy</span>
+              <span id="pill-privacy" class="ctrl-chip on">ON</span>
+            </button>
+
+            <button id="btn-toggle-voice" class="ctrl-btn" type="button" title="Klik untuk ganti Push-to-Talk vs Full Mic">
+              <span class="ctrl-title">Voice Mic</span>
+              <span id="pill-voice" class="ctrl-chip off">PTT</span>
+            </button>
+
+            <button id="btn-settings" class="ctrl-btn" type="button">
+              <span class="ctrl-title">Console Control</span>
+              <span class="ctrl-chip">SET</span>
+            </button>
+
+            <button id="btn-emergency-stop" class="ctrl-btn danger" type="button" title="Emergency Stop (Ctrl+Alt+O / Esc 2×)">
+              <span class="ctrl-title">STOP DARURAT</span>
+              <span class="ctrl-chip danger-chip">ESC×2</span>
+            </button>
+          </div>
+
+          <!-- Compact Snooze Bar -->
+          <div class="snooze-bar">
+            <span class="snooze-tag">Snooze</span>
+            <div class="snooze-pills">
+              <button class="snooze-btn" data-mins="5" type="button">5m</button>
+              <button class="snooze-btn" data-mins="15" type="button">15m</button>
+              <button class="snooze-btn" data-mins="30" type="button">30m</button>
+              <button class="snooze-btn" data-mins="60" type="button">1j</button>
+              <button class="snooze-btn" data-mins="120" type="button">2j</button>
+              <button id="btn-clear-snooze" class="snooze-btn off-btn hidden" type="button">Off</button>
+            </div>
+          </div>
         </div>
 
-        <button id="btn-open-pill" class="menu-btn primary" type="button">
-          <span>Command Center</span>
-          <span id="kbd-shortcut" class="kbd">2×Ctrl</span>
-        </button>
+        <!-- TAB 2: MUSIC & SYNCED LYRICS (Spotify + Windows Media + LRCLIB) -->
+        <div id="panel-music" class="tab-panel hidden">
+          <div class="music-hero">
+            <div class="music-meta-top">
+              <span id="mus-source" class="src-badge">SPOTIFY / OS</span>
+              <span id="mus-state" class="mus-state">IDLE</span>
+            </div>
+            <div id="mus-title" class="mus-title">Belum ada lagu diputar</div>
+            <div id="mus-artist" class="mus-artist">Buka Spotify, YouTube Music, atau cari lirik di bawah</div>
 
-        <button id="btn-toggle-jarvis" class="menu-btn jarvis-row" type="button">
-          <span>J.A.R.V.I.S. Overdrive</span>
-          <span id="pill-jarvis" class="state-chip off">OFF</span>
-        </button>
+            <div class="progress-wrap">
+              <span id="mus-pos" class="time-num">00:00</span>
+              <div class="progress-track">
+                <div id="mus-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+              <span id="mus-dur" class="time-num">00:00</span>
+            </div>
 
-        <div class="menu-sep"></div>
+            <div class="transport-row">
+              <button class="tr-btn" data-media="volume_down" type="button" title="Volume Turun">🔉</button>
+              <button class="tr-btn" data-media="prev" type="button" title="Sebelumnya">⏮</button>
+              <button id="mus-play-btn" class="tr-btn main" data-media="play_pause" type="button" title="Play / Pause">⏯</button>
+              <button class="tr-btn" data-media="next" type="button" title="Berikutnya">⏭</button>
+              <button class="tr-btn" data-media="volume_up" type="button" title="Volume Naik">🔊</button>
+              <button id="btn-refresh-lyrics" class="tr-btn sync" type="button" title="Sinkronkan ulang lagu & lirik">↻ Sync</button>
+            </div>
+          </div>
 
-        <button id="btn-toggle-cursor" class="menu-btn" type="button">
-          <span>AI Swarm Cursors</span>
-          <span id="pill-cursor" class="state-chip on">ON</span>
-        </button>
+          <!-- Manual Lyrics Search Bar -->
+          <form id="lyrics-search-form" class="inline-form">
+            <input
+              id="lyrics-query"
+              class="notch-input"
+              type="text"
+              placeholder="Cari lirik manual (mis. Coldplay - Yellow)…"
+              autocomplete="off"
+            />
+            <button class="notch-action-btn" type="submit">Cari</button>
+          </form>
 
-        <button id="btn-toggle-privacy" class="menu-btn" type="button">
-          <span>Auto-Privacy Protect</span>
-          <span id="pill-privacy" class="state-chip on">ON</span>
-        </button>
-
-        <button id="btn-allow-5m" class="menu-btn subtle" type="button">
-          Izinkan layar ini (5 menit)
-        </button>
-
-        <div class="menu-sep"></div>
-
-        <div class="snooze-label">Snooze / Jangan Ganggu</div>
-        <div class="snooze-row">
-          <button class="snooze-btn" data-mins="5" type="button">5m</button>
-          <button class="snooze-btn" data-mins="15" type="button">15m</button>
-          <button class="snooze-btn" data-mins="30" type="button">30m</button>
-          <button class="snooze-btn" data-mins="60" type="button">1j</button>
-          <button class="snooze-btn" data-mins="120" type="button">2j</button>
+          <!-- Live Synced Lyrics Viewport -->
+          <div class="lyrics-box">
+            <div class="lyrics-head">
+              <span id="lyrics-caption">Lirik Tersinkronisasi · LRCLIB</span>
+              <span id="lyrics-mode-badge" class="lyrics-badge">LIVE</span>
+            </div>
+            <div id="lyrics-viewport" class="lyrics-viewport">
+              <div class="lyrics-empty">Putar musik di Spotify / browser atau cari judul lagu untuk menampilkan lirik live.</div>
+            </div>
+          </div>
         </div>
-        <button id="btn-clear-snooze" class="menu-btn subtle hidden" type="button">
-          Lanjutkan Orion (Off Snooze)
-        </button>
 
-        <div class="menu-sep"></div>
+        <!-- TAB 3: WEATHER FORECAST & EXPERT DESKTOP OPS -->
+        <div id="panel-weather" class="tab-panel hidden">
+          <div class="wx-card">
+            <div class="wx-top">
+              <div>
+                <div id="wx-city" class="wx-city">Mendeteksi lokasi…</div>
+                <div id="wx-cond" class="wx-cond">Memuat cuaca real-time…</div>
+              </div>
+              <div id="wx-big-temp" class="wx-big-temp">--°C</div>
+            </div>
+            <div class="wx-stats">
+              <span id="wx-feels">Terasa --°C</span>
+              <span id="wx-hum">Kelembapan --%</span>
+              <span id="wx-wind">Angin -- km/j</span>
+            </div>
+          </div>
 
-        <div class="footer-grid">
-          <button id="btn-settings" class="menu-btn compact" type="button">Console…</button>
-          <button id="btn-emergency-stop" class="menu-btn compact danger" type="button">STOP</button>
+          <form id="city-form" class="inline-form">
+            <input
+              id="city-input"
+              class="notch-input"
+              type="text"
+              placeholder="Ganti kota (mis. Bandung, Tokyo, London)…"
+              autocomplete="off"
+            />
+            <button class="notch-action-btn" type="submit">Cek</button>
+            <button id="btn-city-auto" class="notch-action-btn ghost" type="button" title="Deteksi lokasi otomatis">Auto</button>
+          </form>
+
+          <div id="wx-days" class="wx-days"></div>
+
+          <div class="ops-section">
+            <div class="ops-title">Expert Desktop Utilities</div>
+            <div class="ops-grid">
+              <button class="ops-btn" data-op="clear_temp_files" type="button">Bersihkan Temp &gt;24j</button>
+              <button class="ops-btn" data-op="flush_dns" type="button">Flush DNS Cache</button>
+              <button class="ops-btn" data-op="toggle_dark_mode" type="button">Toggle Dark Mode</button>
+              <button id="btn-allow-5m" class="ops-btn" type="button">Izinkan Layar 5m</button>
+              <button id="btn-toggle-cursor" class="ops-btn" type="button">
+                <span>AI Cursors</span>
+                <span id="pill-cursor" class="mini-chip on">ON</span>
+              </button>
+              <button class="ops-btn danger" data-op="lock_screen" type="button">Kunci Layar</button>
+            </div>
+            <div id="ops-toast" class="ops-toast hidden"></div>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
     <script type="module" src="./main.ts"></script>
   </body>

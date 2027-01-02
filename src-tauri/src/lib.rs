@@ -40,7 +40,7 @@ use crate::screen::{
 use crate::state::{
     AgentMode, AppState, AppStateSnapshot, CoreState, CursorAgent, CursorMode, CursorUpdateEvent,
     DotPosition, OrionPreferences, OrionStatus, PrivacyLevel, ProviderConfig, ProviderConfigView,
-    ProviderKind, EVENT_AGENT_CONFIRM, EVENT_AI_CHUNK, EVENT_PILL_PREFILL,
+    ProviderKind, VoiceMode, EVENT_AGENT_CONFIRM, EVENT_AI_CHUNK, EVENT_PILL_PREFILL,
     EVENT_AGENT_PLAN, EVENT_PREFERENCES_UPDATED, EVENT_TAKEOVER_BORDER,
     EVENT_VOICE_TRANSCRIPT, MAX_AI_CURSORS,
 };
@@ -124,9 +124,9 @@ fn position_status_dot_with_size(app: &AppHandle, pos: DotPosition, expanded: bo
         return;
     };
     let (w, h) = if expanded {
-        (268.0, 412.0)
+        (456.0, 540.0)
     } else {
-        (48.0, 26.0)
+        (276.0, 34.0)
     };
     let _ = win.set_size(LogicalSize::new(w, h));
     if let Ok(Some(monitor)) = win.current_monitor() {
@@ -134,10 +134,11 @@ fn position_status_dot_with_size(app: &AppHandle, pos: DotPosition, expanded: bo
         let screen_w = monitor.size().width as f64 / scale;
         let x = match pos {
             DotPosition::TopCenter => (screen_w - w) / 2.0,
-            DotPosition::TopLeft => 10.0,
-            DotPosition::TopRight => (screen_w - w - 10.0).max(0.0),
+            DotPosition::TopLeft => 12.0,
+            DotPosition::TopRight => (screen_w - w - 12.0).max(0.0),
         };
-        let _ = win.set_position(LogicalPosition::new(x, 6.0));
+        // Dock flush to y = 0.0 for an authentic iPhone 13 Dynamic Notch fused to the top edge.
+        let _ = win.set_position(LogicalPosition::new(x, 0.0));
     }
 }
 
@@ -394,10 +395,12 @@ async fn run_specialist_subagent_call(
     confirm_dangerous: bool,
 ) -> Result<String, String> {
     let sub_tools = agent::subagent_tool_definitions();
+    let home_dir = agent::user_profile_dir();
     let sys_prompt = format!(
-        "Kamu adalah agen spesialis otonom '{role}' dalam ORION v4.0 OMEGA Parallel Swarm. \
-Kamu memiliki akses tool nyata (web_search, fetch_webpage, http_request, read/write/patch file, run_script Python/Node/PS, system_control, search_wallpaper, dll.). \
-ATURAN: Kerjakan tugasmu SECARA NYATA (tanpa data palsu/dummy), verifikasi hasilnya, dan tutup dengan ringkasan padat & faktual."
+        "Kamu adalah agen spesialis otonom '{role}' dalam ORION v5.0 OMEGA Parallel Swarm. \
+[User Paths] Home: {home_dir} | Desktop: {home_dir}\\Desktop | Documents: {home_dir}\\Documents | Downloads: {home_dir}\\Downloads | Pictures: {home_dir}\\Pictures\n\
+Kamu memiliki akses tool nyata (web_search, fetch_webpage, http_request, read/write/patch file, run_script Python/Node/PS, system_control, search_wallpaper, get_now_playing, get_song_lyrics, dll.). \
+ATURAN: Selalu pakai path folder nyata dari [User Paths] (JANGAN pernah pakai C:\\Users\\Admin). Kerjakan tugasmu SECARA NYATA (tanpa data palsu/dummy), verifikasi hasilnya, dan tutup dengan ringkasan padat & faktual."
     );
     let mut history: Vec<ChatMessage> = Vec::new();
     let mut next_msg = goal.to_string();
@@ -467,7 +470,7 @@ ATURAN: Kerjakan tugasmu SECARA NYATA (tanpa data palsu/dummy), verifikasi hasil
             let lbl = act.display_label();
             if confirm_dangerous && act.is_dangerous() {
                 step_lines.push(format!(
-                    "⚠ {lbl}: dilewati di sub-agen karena konfirmasi aksi berisiko aktif (aktifkan JARVIS Overdrive untuk auto-eksekusi penuh)."
+                    "⚠ {lbl}: dilewati di sub-agen karena konfirmasi aksi berisiko aktif (aktifkan ORION OMEGA untuk auto-eksekusi penuh)."
                 ));
                 continue;
             }
@@ -1287,11 +1290,11 @@ async fn set_agent_mode(
     Ok(build_snapshot(&state).await)
 }
 
-/// 1-click J.A.R.V.I.S. Overdrive toggle: activates maximum autonomous multi-agent desktop power
+/// 1-click ORION OMEGA toggle: activates maximum autonomous multi-agent desktop power
 /// (Takeover + Full Access + Auto-Execute + 10-Agent Swarm + 18-step ReAct) while permanently
 /// keeping anti-brick OS guards, credential vault protection, and `Ctrl+Alt+O / Esc 2x` Kill-Switch active.
 #[tauri::command]
-async fn set_jarvis_mode(
+async fn set_omega_mode(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
@@ -1308,7 +1311,7 @@ async fn set_jarvis_mode(
             guard.preferences.max_ai_cursors = MAX_AI_CURSORS as u8;
             guard.preferences.ai_cursor_enabled = true;
             guard.cursor_mode = CursorMode::Idle;
-            guard.cursor_hint = Some("J.A.R.V.I.S. Overdrive Aktif — 10 Agen Siap".to_string());
+            guard.cursor_hint = Some("ORION OMEGA Aktif — 10 Agen · 39 Tool Siap".to_string());
         } else {
             guard.preferences.agent_mode = AgentMode::Assist;
             guard.preferences.full_access_mode = false;
@@ -1590,8 +1593,17 @@ async fn preview_screen_for_ai(state: State<'_, AppState>) -> Result<ScreenPrevi
 #[derive(Debug, Clone, Serialize)]
 struct LiveTelemetrySnapshot {
     cpu_pct: f32,
+    cpu_brand: String,
+    cpu_cores: usize,
     ram_used_gb: f64,
+    ram_free_gb: f64,
     ram_total_gb: f64,
+    ram_used_pct: f64,
+    gpu_name: Option<String>,
+    disk_free_gb: f64,
+    disk_total_gb: f64,
+    battery_pct: Option<u8>,
+    battery_charging: bool,
     active_provider_id: String,
     active_provider_label: String,
     active_model: String,
@@ -1599,7 +1611,10 @@ struct LiveTelemetrySnapshot {
     memory_count: usize,
     scheduled_count: usize,
     tool_count: usize,
-    jarvis_active: bool,
+    omega_active: bool,
+    voice_mode: VoiceMode,
+    voice_listening_enabled: bool,
+    auto_privacy_protect: bool,
 }
 
 #[tauri::command]
@@ -1609,7 +1624,10 @@ async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetryS
         active_provider_label,
         active_model,
         failover_ready_count,
-        jarvis_active,
+        omega_active,
+        voice_mode,
+        voice_listening_enabled,
+        auto_privacy_protect,
     ) = {
         let guard = state.inner.read().await;
         let active = guard.active_provider();
@@ -1625,18 +1643,28 @@ async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetryS
             .iter()
             .filter(|p| !p.is_local() && p.requires_api_key() && keychain::has_api_key(&p.id))
             .count();
-        let jarvis = guard.preferences.agent_mode == AgentMode::Takeover
+        let omega = guard.preferences.agent_mode == AgentMode::Takeover
             && guard.preferences.full_access_mode
             && !guard.preferences.confirm_dangerous_actions;
-        (pid, plabel, pmodel, backups, jarvis)
+        (
+            pid,
+            plabel,
+            pmodel,
+            backups,
+            omega,
+            guard.preferences.voice_mode,
+            guard.preferences.voice_listening_enabled,
+            guard.preferences.auto_privacy_protect,
+        )
     };
 
     let memory_count = state.db.list_memories().map(|m| m.len()).unwrap_or(0);
     let scheduled_count = state.active_scheduled_tasks.load(Ordering::Relaxed);
     let tool_count = agent::agent_tool_definitions().len();
 
-    let (cpu_pct, ram_used_gb, ram_total_gb) = tokio::task::spawn_blocking(|| {
+    let hw = tokio::task::spawn_blocking(|| {
         use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+        let specs = collect_system_specs();
         let mut sys = System::new_with_specifics(
             RefreshKind::nothing()
                 .with_memory(MemoryRefreshKind::everything())
@@ -1649,15 +1677,59 @@ async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetryS
         let cpu = (sys.global_cpu_usage() * 10.0).round() / 10.0;
         let used = ((sys.used_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
         let total = ((sys.total_memory() as f64 / 1_073_741_824.0) * 10.0).round() / 10.0;
-        (cpu, used, total)
+        let free = ((total - used).max(0.0) * 10.0).round() / 10.0;
+        let pct = if total > 0.0 {
+            ((used / total) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+        let (battery_pct, battery_charging) = agent::tools::get_battery_cached_os();
+        (
+            cpu,
+            specs.cpu_brand,
+            specs.cpu_cores,
+            used,
+            free,
+            total,
+            pct,
+            specs.gpu_name,
+            specs.disk_free_gb,
+            specs.disk_total_gb,
+            battery_pct,
+            battery_charging,
+        )
     })
     .await
-    .unwrap_or((0.0, 0.0, 0.0));
+    .unwrap_or_else(|_| {
+        (
+            0.0,
+            "CPU".to_string(),
+            1,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            None,
+            0.0,
+            0.0,
+            None,
+            false,
+        )
+    });
 
     Ok(LiveTelemetrySnapshot {
-        cpu_pct,
-        ram_used_gb,
-        ram_total_gb,
+        cpu_pct: hw.0,
+        cpu_brand: hw.1,
+        cpu_cores: hw.2,
+        ram_used_gb: hw.3,
+        ram_free_gb: hw.4,
+        ram_total_gb: hw.5,
+        ram_used_pct: hw.6,
+        gpu_name: hw.7,
+        disk_free_gb: hw.8,
+        disk_total_gb: hw.9,
+        battery_pct: hw.10,
+        battery_charging: hw.11,
         active_provider_id,
         active_provider_label,
         active_model,
@@ -1665,8 +1737,115 @@ async fn get_live_telemetry(state: State<'_, AppState>) -> Result<LiveTelemetryS
         memory_count,
         scheduled_count,
         tool_count,
-        jarvis_active,
+        omega_active,
+        voice_mode,
+        voice_listening_enabled,
+        auto_privacy_protect,
     })
+}
+
+#[tauri::command]
+async fn get_now_playing() -> Result<agent::tools::NowPlayingSnapshot, String> {
+    tokio::task::spawn_blocking(agent::tools::get_now_playing_os)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_song_lyrics(
+    artist: Option<String>,
+    title: Option<String>,
+) -> Result<agent::tools::LyricsResult, String> {
+    tokio::task::spawn_blocking(move || {
+        let (a, t) = match title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit_title) => (
+                artist.unwrap_or_default().trim().to_string(),
+                explicit_title.to_string(),
+            ),
+            None => {
+                let np = agent::tools::get_now_playing_os();
+                if !np.has_session || np.title.trim().is_empty() {
+                    return Ok(agent::tools::LyricsResult {
+                        found: false,
+                        track_name: String::new(),
+                        artist_name: String::new(),
+                        synced_lyrics: None,
+                        plain_lyrics: None,
+                        source: "LRCLIB".to_string(),
+                    });
+                }
+                (np.artist, np.title)
+            }
+        };
+        agent::tools::fetch_lyrics_live(&a, &t)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_weather_widget(
+    city: Option<String>,
+) -> Result<agent::tools::WeatherSnapshot, String> {
+    tokio::task::spawn_blocking(move || {
+        agent::tools::get_structured_weather_live(city.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn trigger_media_control(command: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || agent::tools::media_control_os(&command))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn run_quick_system_op(op: String, value: Option<String>) -> Result<String, String> {
+    let norm = op.trim().to_ascii_lowercase();
+    let allowed = matches!(
+        norm.as_str(),
+        "flush_dns"
+            | "clear_temp_files"
+            | "toggle_dark_mode"
+            | "lock_screen"
+            | "set_brightness"
+            | "set_volume"
+            | "open_settings"
+            | "wifi_status"
+            | "battery_status"
+    );
+    if !allowed {
+        return Err(format!("Operasi cepat '{op}' tidak diizinkan dari Notch."));
+    }
+    tokio::task::spawn_blocking(move || agent::tools::system_control_os(&norm, value.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_voice_mode_quick(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: VoiceMode,
+    enabled: bool,
+) -> Result<AppStateSnapshot, String> {
+    {
+        let mut guard = state.inner.write().await;
+        guard.preferences.voice_mode = mode;
+        guard.preferences.voice_listening_enabled = enabled;
+    }
+    if !enabled {
+        state.audio.hard_mute();
+    } else {
+        state.emergency_stop.store(false, Ordering::Relaxed);
+    }
+    persist_state(&app, &state).await?;
+    let prefs = state.inner.read().await.preferences.clone();
+    let _ = app.emit(EVENT_PREFERENCES_UPDATED, &prefs);
+    state.emit_status(&app).await;
+    Ok(build_snapshot(&state).await)
 }
 
 #[tauri::command]
@@ -2183,6 +2362,11 @@ async fn set_status_dot_expanded(
 ) -> Result<(), String> {
     let pos = state.inner.read().await.preferences.dot_position;
     position_status_dot_with_size(&app, pos, expanded);
+    if expanded {
+        if let Some(win) = app.get_webview_window(STATUS_DOT_WINDOW) {
+            let _ = win.set_focus();
+        }
+    }
     Ok(())
 }
 
@@ -2264,8 +2448,8 @@ fn hide_pill_window(app: AppHandle) {
 #[tauri::command]
 fn set_pill_height(app: AppHandle, height: f64) {
     if let Some(win) = app.get_webview_window(PILL_WINDOW) {
-        let clamped = height.clamp(76.0, 560.0);
-        let _ = win.set_size(LogicalSize::new(580.0, clamped));
+        let clamped = height.clamp(78.0, 590.0);
+        let _ = win.set_size(LogicalSize::new(700.0, clamped));
     }
 }
 
@@ -2883,6 +3067,12 @@ async fn send_chat_message(
     let mut system_prompt = payload
         .system_prompt
         .unwrap_or_else(|| DEFAULT_SYSTEM_PROMPT.to_string());
+    {
+        let home = agent::user_profile_dir();
+        system_prompt.push_str(&format!(
+            "\n[User Paths] Home: {home} | Desktop: {home}\\Desktop | Documents: {home}\\Documents | Downloads: {home}\\Downloads | Pictures: {home}\\Pictures"
+        ));
+    }
     if share_specs {
         let cached = state.cached_system_summary.read().await.clone();
         let summary = match cached {
@@ -3294,10 +3484,10 @@ async fn cancel_active_chat(app: AppHandle, state: State<'_, AppState>) -> Resul
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_pill = MenuItem::with_id(app, "open_pill", "Buka Command Center (2×Ctrl)", true, None::<&str>)?;
-    let jarvis_on = MenuItem::with_id(
+    let omega_on = MenuItem::with_id(
         app,
-        "jarvis_on",
-        "Aktifkan J.A.R.V.I.S. Overdrive (10 Agen)",
+        "omega_on",
+        "Aktifkan ORION OMEGA (10 Agen · Full Access)",
         true,
         None::<&str>,
     )?;
@@ -3376,7 +3566,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &open_pill,
-            &jarvis_on,
+            &omega_on,
             &emergency_stop,
             &mode_menu,
             &sep1,
@@ -3393,17 +3583,17 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
-        .tooltip("Orion v4.0 OMEGA — Autonomous OS Intelligence")
+        .tooltip("Orion v5.0 OMEGA — Autonomous OS Intelligence")
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
             let id = event.id().as_ref();
             match id {
                 "open_pill" => toggle_pill_internal(app),
-                "jarvis_on" => {
+                "omega_on" => {
                     let app = app.clone();
                     tauri::async_runtime::spawn(async move {
                         let state = app.state::<AppState>();
-                        let _ = set_jarvis_mode(app.clone(), state, true).await;
+                        let _ = set_omega_mode(app.clone(), state, true).await;
                     });
                 }
                 "emergency_stop" => {
@@ -3740,8 +3930,14 @@ pub fn run() {
             toggle_ai_cursor,
             toggle_os_agent,
             set_agent_mode,
-            set_jarvis_mode,
+            set_omega_mode,
             emergency_stop_all,
+            get_now_playing,
+            get_song_lyrics,
+            get_weather_widget,
+            trigger_media_control,
+            run_quick_system_op,
+            set_voice_mode_quick,
             execute_agent_action,
             list_action_logs,
             clear_action_logs,

@@ -1,8 +1,8 @@
 {
   "name": "orion",
   "private": true,
-  "version": "4.0.0",
-  "description": "Orion v4.0 — Autonomous Multi-Agent OS Intelligence (Tauri v2)",
+  "version": "5.0.0",
+  "description": "Orion v5.0 OMEGA — Autonomous Multi-Agent OS Intelligence & Dynamic Notch HUD",
   "type": "module",
   "scripts": {
     "dev": "vite",

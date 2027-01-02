@@ -543,7 +543,7 @@ export function SettingsApp() {
               border: "1px solid var(--ui-border)",
             }}
           >
-            <span className="text-[10.5px] font-semibold tracking-tight">Orion 4.0 OMEGA</span>
+            <span className="text-[10.5px] font-semibold tracking-tight">Orion 5.0 OMEGA</span>
             <span className="orion-tertiary text-[9.5px] font-mono">
               {prefs?.theme ?? "auto"}
             </span>
@@ -579,14 +579,14 @@ export function SettingsApp() {
             <div className="flex flex-col gap-4">
               {renderSectionHeader(
                 "Command Console · General",
-                "Kontrol J.A.R.V.I.S. Overdrive, Swarm 10 Agen Otonom, shortcut global, dan tampilan eksekutif.",
+                "Kontrol ORION OMEGA, Swarm 10 Agen Otonom, shortcut global, Dynamic Notch, dan tampilan eksekutif.",
               )}
 
               <section className="orion-card-accent p-4 flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <span className="text-[13.5px] font-bold tracking-tight">
-                      J.A.R.V.I.S. Overdrive (Mode Otonom Penuh)
+                      ORION OMEGA (Mode Otonom Penuh)
                     </span>
                     <span
                       className="text-[9.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
@@ -606,7 +606,7 @@ export function SettingsApp() {
                     </span>
                   </div>
                   <p className="orion-muted text-[11px] mt-1 mb-0 leading-relaxed">
-                    37 tool nyata · Swarm 10 agen paralel + sub-agen ber-tool (Web, Kode, Office, Python/Node/PS, Wallhaven 4K, Snap Window) · 18 putaran ReAct. Proteksi anti-brick, vault browser, dan Emergency Stop (Ctrl+Alt+O / Esc 2×) tetap terkunci permanen.
+                    39 tool nyata · Swarm 10 agen paralel + sub-agen ber-tool (Web, Kode, VS Code, Office, Python/Node/PS, Musik/Spotify + Lirik, Wallhaven 4K, Snap Window) · 18 putaran ReAct. Proteksi anti-brick, vault browser, dan Emergency Stop (Ctrl+Alt+O / Esc 2×) tetap terkunci permanen.
                   </p>
                 </div>
                 <button
@@ -617,12 +617,12 @@ export function SettingsApp() {
                       Boolean(prefs.full_access_mode) &&
                       !prefs.confirm_dangerous_actions;
                     void orionIpc
-                      .setJarvisMode(!active)
+                      .setOmegaMode(!active)
                       .then(() =>
                         setNotice({
                           kind: "ok",
                           text: !active
-                            ? "J.A.R.V.I.S. Overdrive diaktifkan (10 Agen · 37 Tool · Auto-Execute)."
+                            ? "ORION OMEGA diaktifkan (10 Agen · 39 Tool · Auto-Execute)."
                             : "Kembali ke Mode Aman (Assist).",
                         }),
                       )
@@ -633,14 +633,14 @@ export function SettingsApp() {
                     prefs.full_access_mode &&
                     !prefs.confirm_dangerous_actions
                       ? "orion-btn-danger"
-                      : "orion-jarvis-active"
+                      : "orion-omega-active"
                   }`}
                 >
                   {prefs.agent_mode === "takeover" &&
                   prefs.full_access_mode &&
                   !prefs.confirm_dangerous_actions
-                    ? "Matikan Overdrive"
-                    : "Aktifkan JARVIS"}
+                    ? "Matikan OMEGA"
+                    : "Aktifkan OMEGA"}
                 </button>
               </section>
 
@@ -693,7 +693,7 @@ export function SettingsApp() {
                 </div>
                 <div className="border-t orion-divider">
                   <Toggle
-                    label="Loop Otonom Multi-Putaran (J.A.R.V.I.S. Visual ReAct)"
+                    label="Loop Otonom Multi-Putaran (Orion Visual ReAct)"
                     hint="Orion melihat hasil & screenshot terbaru, mengeksekusi Swarm Paralel 10 agen, dan mengoreksi diri sampai selesai (maks. 20 putaran / 300d)."
                     checked={prefs.autonomous_loop_enabled ?? true}
                     onChange={(v) => void savePrefs({ autonomous_loop_enabled: v })}
@@ -1015,7 +1015,7 @@ export function SettingsApp() {
                 </label>
 
                 <label className="flex flex-col gap-1 text-xs">
-                  <span className="orion-muted">Posisi Status Dot</span>
+                  <span className="orion-muted">Posisi Orion Notch</span>
                   <select
                     value={prefs.dot_position}
                     onChange={(e) =>
@@ -1206,8 +1206,8 @@ export function SettingsApp() {
                         })}
                       {discovery.local_ais.every((a) => !a.running && !a.installed_on_disk) && (
                         <div className="orion-muted text-[11px]">
-                          Belum ada server AI lokal yang terdeteksi. Kamu tetap bisa mencoba{" "}
-                          <strong>Demo Sandbox (Offline)</strong> atau install Ollama / LM Studio.
+                          Belum ada server AI lokal yang terdeteksi. Install{" "}
+                          <strong>Ollama / LM Studio</strong> untuk model offline, atau pilih cloud provider BYOK di bawah.
                         </div>
                       )}
                     </div>

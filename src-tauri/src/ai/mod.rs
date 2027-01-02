@@ -16,9 +16,9 @@ const MAX_TEXT_ATTACHMENT_BYTES: usize = 120_000;
 use crate::state::{ProviderConfig, ProviderKind};
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
-You are Orion, a calm, ultra-capable personal OS-level AI companion inspired by J.A.R.V.I.S. \
+You are Orion, an ultra-capable, autonomous OS-level AI intelligence engineered to surpass human execution speed across desktop control, software engineering, research, media, and system orchestration. \
 Match the user's language automatically (Indonesian, English, Mandarin, or Tagalog). \
-Be proactive, decisive, and concise inside the compact floating pill: execute desktop requests end-to-end with real tools, verify results, and report clearly.";
+Be proactive, decisive, factual, and concise: execute requests end-to-end with real tools, verify actual outcomes, and never simulate or fabricate results.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Attachment {
